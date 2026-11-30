@@ -386,28 +386,36 @@ async def test_current_valid_reply_still_reaches_scoring_and_feedback(monkeypatc
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("reset", [False, True])
-async def test_legacy_audio_joins_late_asr_to_frozen_tutor_reply(monkeypatch, reset):
+@pytest.mark.parametrize("state", ["active", "reset", "final_task_done", "missing_generation"])
+async def test_legacy_audio_joins_late_asr_to_frozen_tutor_reply(monkeypatch, state):
     monkeypatch.setenv("SCENE_AUDIO_EVIDENCE_ENABLED", "false")
     cb = owner()
+    if state == "final_task_done":
+        cb.user_context["active_goal"]["current_task"] = None
+    elif state == "missing_generation":
+        cb.user_context["active_goal"]["current_task"].pop("scoring_generation")
     scorer = AsyncMock()
     monkeypatch.setattr(omni, "_evaluate_scene_turn_progress", scorer)
     monkeypatch.setattr(omni.expression_feedback, "schedule", Mock())
-    monkeypatch.setattr(omni, "save_single_message", AsyncMock())
+    save = AsyncMock()
+    monkeypatch.setattr(omni, "save_single_message", save)
     cb._schedule_real_turn_count = lambda *args: None
     cb.on_event({"type": "input_audio_buffer.committed", "item_id": "old-audio"})
     cb.on_event({"type": "response.created", "response": {"id": "old-tutor"}})
     cb.on_event({"type": "response.audio_transcript.done", "response_id": "old-tutor", "transcript": "次の策は？"})
     await asyncio.sleep(0.02)
     scorer.assert_not_awaited()
-    assert "old-audio" in cb.scoring_replies_waiting_for_asr
-    if reset:
+    if state in ("active", "reset"):
+        assert "old-audio" in cb.scoring_replies_waiting_for_asr
+    if state == "reset":
         cb.user_context["active_goal"]["current_task"]["scoring_generation"] += 1
     cb.on_event({"type": "conversation.item.input_audio_transcription.completed",
                  "item_id": "old-audio", "transcript": "承知いたしました。"})
     await asyncio.sleep(0.03)
     assert "old-audio" not in cb.scoring_replies_waiting_for_asr
-    if reset:
+    saved_users = [call for call in save.await_args_list if call.args[2] == "user"]
+    assert [(call.args[3], call.kwargs["turn_id"]) for call in saved_users] == [("承知いたしました。", "old-audio")]
+    if state != "active":
         scorer.assert_not_awaited()
     else:
         scorer.assert_awaited_once()

@@ -3455,10 +3455,19 @@ class WebSocketCallback(OmniRealtimeCallback):
 
         asyncio.create_task(count_turn())
 
+    def _current_bound_scoring_task(self, identity):
+        goal = self.user_context.get("active_goal") or {}
+        task = goal.get("current_task") or {}
+        generation = task.get("scoring_generation")
+        if (not goal.get("id") or not task.get("id") or type(generation) is not int
+                or generation < 0 or identity != self.audio_evidence.identity()):
+            return None
+        return task
+
     def _score_bound_dialogue(self, identity, student, tutor_reply):
-        if identity != self.audio_evidence.identity():
+        task = self._current_bound_scoring_task(identity)
+        if task is None:
             return
-        task = self.user_context["active_goal"]["current_task"]
         snapshot = {"identity": identity, "task": dict(task), "user": dict(student)}
         asyncio.create_task(_evaluate_scene_turn_progress(
             self, identity[1], identity[2], tutor_reply, turn_snapshot=snapshot,
@@ -3466,7 +3475,7 @@ class WebSocketCallback(OmniRealtimeCallback):
 
     def _finish_bound_scoring_reply(self, rid, tutor_reply):
         binding = self.scoring_inputs_by_response.pop(rid, None)
-        if not binding or not binding[1] or binding[0] != self.audio_evidence.identity():
+        if not binding or not binding[1] or self._current_bound_scoring_task(binding[0]) is None:
             return
         identity, turn_id = binding
         student = next((m for m in reversed(self.messages)
@@ -4683,9 +4692,6 @@ class WebSocketCallback(OmniRealtimeCallback):
                                 msg['audioUrl'] = self.last_user_audio_url
                                 self.last_user_audio_url = None
                             self.messages.append(msg)
-                            waiting = self.scoring_replies_waiting_for_asr.pop(turn_id, None)
-                            if waiting:
-                                self._score_bound_dialogue(waiting[0], msg, waiting[1])
                             if self.current_turn_teaching.applies():
                                 await self.current_turn_teaching.transcribed(msg)
                             asyncio.create_task(save_single_message(
@@ -4701,6 +4707,9 @@ class WebSocketCallback(OmniRealtimeCallback):
                                 turn_id=msg.get("turn_id"),
                                 input_source=msg.get("input_source"), audio_evidence=msg.get("audio_evidence"),
                             ))
+                            waiting = self.scoring_replies_waiting_for_asr.pop(turn_id, None)
+                            if waiting:
+                                self._score_bound_dialogue(waiting[0], msg, waiting[1])
                 elif event_name in ['response.audio_transcript.done', 'response.text.done']:
                     self.full_response_text = response.get('transcript') or response.get('text') or self.full_response_text
                     clean_text = re.sub(r'```json.*?```', '', self.full_response_text, flags=re.DOTALL|re.IGNORECASE).strip()
