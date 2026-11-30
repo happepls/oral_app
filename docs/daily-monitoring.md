@@ -10,7 +10,7 @@
 | --- | --- |
 | `sample_count` / `five_xx_count` / `five_xx_rate` | user-service 的 `/api/*` HTTP 完成响应；5xx 除以完成响应总数；上一完整 UTC 自然日。包括 Stripe webhook；排除健康、监控和 SSE。 |
 | `resource_utilization` | 同一服务容器 cgroup v2 或 v1 的内存使用量 / 内存上限，每分钟采样，取当日最大值；无硬限额时使用显式配置的告警预算 `MONITOR_MEMORY_BUDGET_BYTES` 作分母。预算不是容器硬限额，超过预算的比率可以大于 1。无法读取用量或缺少分母时没有有效样本。不是 CPU，也不代表其他服务。 |
-| `backup_age_hours` | backup-service 完成 PostgreSQL、MongoDB 打包及所有要求的 COS 对象上传后写入的成功时间，计算距接口生成时刻的小时数。失败备份不刷新时间。 |
+| `backup_age_hours` | 读取 guaji-1 的 `monitor_backup_success.completed_at`，计算距接口生成时刻的小时数。每日 03:15（北京时间）备份任务在完成加密、校验并发布归档后记录成功时间。 |
 | `observed_minutes` | 上一 UTC 日有有效内存采样的独立分钟数；至少 1368/1440（95%）且请求数大于零才可返回成功。 |
 | `previous_*` | 再前一完整 UTC 日，同一覆盖判据；不足时 `previous_window_available=false`，明确报告基线尚未形成。 |
 | 时间字段 | Unix 秒：窗口起止、响应生成、最新有效内存采样、最近成功备份。 |
@@ -32,19 +32,14 @@
 1. 合并后，使用现有安全数据库连接执行可重复执行的
    `services/user-service/migrations/20260907_daily_monitoring.sql`。
    新库 `init.sql` 和旧库 `update_db.sql` 也包含这两个独立监控表。
-2. 更新 user-service 与 backup-service。前者的 Zeabur 自定义 Dockerfile 当前固定 GHCR
-   镜像标签，必须在镜像构建完成后更新标签并确认容器中的实际代码，不能仅看 deployment commit。
+2. 按生产审批发布 guaji-1 的 user-service 镜像和每日备份任务。确认实际容器镜像和数据库连接。
 3. 生成独立随机密钥（建议 32 随机字节编码为 64 个十六进制字符），通过密钥管理界面传递，
    不写入代码/命令历史/日志。user-service 环境变量 `MONITOR_READ_TOKEN` 与 GitHub Secret
-   `ZEABUR_TOKEN` 保存同一值。此名称沿用旧工作流，但值**不是 Zeabur 管理 API 令牌**。
-   普通登录 Cookie、用户 JWT、内部网络跳过认证均不能访问该接口。只提供 GET，读取不写数据。
-   2026-09-07 只读检查发现生产 user-service 的 `memory.max` 为无限额；上线时还需设置
-   `MONITOR_MEMORY_BUDGET_BYTES`（例如 512 MiB 为 `536870912`，阈值 80%），并在验收中确认预算。
-   未配置预算时缺失内存数据，接口不会成功。修改预算或容器限额后应重新积累两日可比基线。
-4. GitHub Secret `ZEABUR_AGGREGATES_URL` 设置为上述 HTTPS 接口地址；
-   原有 Variable `PRODUCTION_HEALTH_URL` 继续使用基础健康 URL。
-5. backup-service 设置 `BACKUP_MONITOR_ENABLED=true`，等待下一次成功定时备份；
-   不通过写入“当前时间”伪造首次成功证据。上报失败会令备份任务失败并保留旧成功时间。
+   `GUAJI_MONITOR_READ_TOKEN` 保存同一值。接口只接受专用 Bearer，GET 操作只读。
+   采样优先使用容器内存硬限额。无限额容器需显式配置 `MONITOR_MEMORY_BUDGET_BYTES`。
+   修改预算或容器限额后应重新积累两日可比基线。
+4. 聚合脚本固定访问页首的生产接口。Variable `PRODUCTION_HEALTH_URL` 继续用于公网健康探测。
+5. 确认一次真实备份的归档完成时间与成功记录一致。上报失败应使备份任务失败。
 6. 保持 Variable `DAILY_AGGREGATES_ENABLED` 未设置或 `false`。至少积累一个完整 UTC 日，
    人工运行 `SDLC Production Observe` → `cadence=daily`，查看 Summary 与 Artifact。
    两日连续控制带验收需两个完整日；首次基线不足会明确显示。
@@ -58,7 +53,9 @@ GitHub 的默认 `GITHUB_TOKEN` 可用 `issues:write` 建立/更新 diagnostic I
 ## 验收清单
 
 - 无 Bearer / 用户 Cookie / 错误 Bearer → 401；未配置专用密钥 → 503。
-- 有正确密钥但缺数据或依赖不可用 → 503，返回仅布尔状态，不包含数据库报错细节。
+- 有正确密钥但缺数据或依赖不可用 → 503，返回 `available=false` 和固定分类。
+  Actions 用 `daily_auth_denied` 表示服务拒绝访问，`daily_coverage_insufficient` 表示日采样不足，
+  `daily_backup_record_missing` 表示缺少成功记录。未知错误归入 `daily_source_unavailable`。
 - 正常 → 200，只有契约中的数字/布尔字段，`Cache-Control: no-store`。
 - 独立窗口、5xx 比率、备份年龄与数据库数字一致；读接口不改变计数/备份时间。
 - 消费端拒绝非 HTTPS、重定向、HTML、未知字段、超大响应、陈旧/未来时间和不一致计数。
@@ -73,5 +70,5 @@ python3 quality/tests/daily-monitoring.test.py
 python3 quality/tests/sdlc-gates.test.py
 ```
 
-回滚：先关闭 `DAILY_AGGREGATES_ENABLED`，再关闭 `BACKUP_MONITOR_ENABLED` 并撤回两个服务版本。
-监控表可以保留；不删业务数据，不改变基础健康探测。停用 MONITOR_READ_TOKEN 后不再采样。
+如需回滚聚合发布，先关闭 `DAILY_AGGREGATES_ENABLED`，再按审批切回上一版 user-service。
+保留监控表、每日备份与公网健康探测。停用 MONITOR_READ_TOKEN 后采样也会停止。

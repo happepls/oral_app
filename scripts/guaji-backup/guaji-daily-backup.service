@@ -1,0 +1,12 @@
+[Unit]
+Description=Guaji encrypted PostgreSQL and MongoDB backup
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+User=ubuntu
+UMask=0077
+ExecStart=/home/ubuntu/guaji-operations/daily-backup.sh
+TimeoutStartSec=20min
+Nice=8

@@ -5,6 +5,8 @@ const DAY = 86400;
 const MIN_COVERAGE = 1368; // 95% of 1440 minutes; exposed in every response.
 const PATH = '/api/users/monitoring/daily';
 
+class DailySourceError extends Error {}
+
 function readMemoryUtilization(read = file => fs.readFileSync(file, 'utf8'), budget = Number(process.env.MONITOR_MEMORY_BUDGET_BYTES || 0)) {
   for (const [usagePath, limitPath] of [
     ['/sys/fs/cgroup/memory.current', '/sys/fs/cgroup/memory.max'],
@@ -40,10 +42,11 @@ function aggregateRows(rows, backupEpoch, now) {
     }
   }
   const [current, previous] = windows;
-  if (!Number.isFinite(backupEpoch) || backupEpoch <= 0 || backupEpoch > now ||
-      latest > now || now - latest > 180 || current.minutes < MIN_COVERAGE || current.count === 0) {
-    return null;
-  }
+  if (!Number.isFinite(backupEpoch) || backupEpoch <= 0) throw new DailySourceError('daily_backup_record_missing');
+  if (backupEpoch > now) throw new DailySourceError('daily_backup_record_invalid');
+  if (current.minutes < MIN_COVERAGE) throw new DailySourceError('daily_coverage_insufficient');
+  if (latest > now || now - latest > 180) throw new DailySourceError('daily_heartbeat_stale');
+  if (current.count === 0) throw new DailySourceError('daily_no_requests');
   return {
     schema_version: 1,
     window_start_epoch: end - DAY,
@@ -134,7 +137,7 @@ function createDailyMonitor({ db, token, clock = () => Math.floor(Date.now() / 1
         const end = Math.floor(now / DAY) * DAY;
         const [metrics, backup] = await Promise.all([
           db.query('SELECT * FROM monitor_user_minutes WHERE minute_epoch >= $1 AND minute_epoch <= $2 ORDER BY minute_epoch', [end - 2 * DAY, now]),
-          db.query('SELECT EXTRACT(EPOCH FROM completed_at)::bigint AS epoch FROM monitor_backup_success WHERE singleton = TRUE')
+          db.query('SELECT FLOOR(EXTRACT(EPOCH FROM completed_at))::bigint AS epoch FROM monitor_backup_success WHERE singleton = TRUE')
         ]);
         cached = aggregateRows(metrics.rows, Number(backup.rows[0]?.epoch), now);
         return cached;
@@ -155,12 +158,12 @@ function createDailyMonitor({ db, token, clock = () => Math.floor(Date.now() / 1
     try {
       const value = await Promise.race([
         read(),
-        new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error('deadline')), timeoutMs); })
+        new Promise((_, reject) => { timeout = setTimeout(() => reject(new DailySourceError('daily_source_timeout')), timeoutMs); })
       ]);
-      if (!value) return res.status(503).json({ available: false });
       return res.json(value);
-    } catch {
-      return res.status(503).json({ available: false });
+    } catch (error) {
+      const reason = error instanceof DailySourceError ? error.message : 'daily_source_unavailable';
+      return res.status(503).json({ available: false, reason });
     } finally {
       clearTimeout(timeout);
     }

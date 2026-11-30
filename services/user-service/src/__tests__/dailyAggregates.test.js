@@ -29,7 +29,12 @@ describe('daily aggregate source windows', () => {
     expect(Object.values(result).every(value => typeof value === 'number' || typeof value === 'boolean')).toBe(true);
   });
 
-  test.each(['empty', 'low-coverage', 'no-requests', 'stale', 'no-memory', 'missing-backup', 'future-backup'])('%s cannot return a healthy aggregate', kind => {
+  test.each([
+    ['empty', 'daily_coverage_insufficient'], ['low-coverage', 'daily_coverage_insufficient'],
+    ['no-requests', 'daily_no_requests'], ['stale', 'daily_heartbeat_stale'],
+    ['no-memory', 'daily_coverage_insufficient'], ['missing-backup', 'daily_backup_record_missing'],
+    ['future-backup', 'daily_backup_record_invalid']
+  ])('%s fails with an actionable reason', (kind, reason) => {
     let data = rows();
     let backup = now - 3600;
     if (kind === 'empty') data = [];
@@ -39,7 +44,7 @@ describe('daily aggregate source windows', () => {
     if (kind === 'no-memory') data = data.map(row => ({ ...row, memory_utilization: null }));
     if (kind === 'missing-backup') backup = NaN;
     if (kind === 'future-backup') backup = now + 10;
-    expect(aggregateRows(data, backup, now)).toBeNull();
+    expect(() => aggregateRows(data, backup, now)).toThrow(reason);
   });
 
   test('missing baseline is explicit, never fabricates a second window', () => {
@@ -92,14 +97,18 @@ describe('daily read-only HTTP endpoint', () => {
     expect((await fetch(url, { method: 'POST', headers: { Authorization: `Bearer ${token}` } })).status).toBe(404);
   });
 
-  test.each(['disabled', 'empty', 'failure', 'timeout'])('%s returns 503 without dependency details', async kind => {
+  test.each([
+    ['disabled', undefined], ['empty', 'daily_coverage_insufficient'], ['failure', 'daily_source_unavailable'],
+    ['timeout', 'daily_source_timeout'], ['no-backup', 'daily_backup_record_missing']
+  ])('%s returns 503 without dependency details', async (kind, reason) => {
     let db = database([]);
+    if (kind === 'no-backup') db = { query: jest.fn(async sql => ({ rows: sql.includes('monitor_backup_success') ? [] : rows() })) };
     if (kind === 'failure') db = { query: jest.fn().mockRejectedValue(new Error('private database credentials')) };
     if (kind === 'timeout') db = { query: jest.fn(() => new Promise(() => {})) };
     await mount({ db, ...(kind === 'disabled' ? { token: undefined } : {}) });
     const response = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
     expect(response.status).toBe(503);
-    expect(await response.json()).toEqual({ available: false });
+    expect(await response.json()).toEqual(reason ? { available: false, reason } : { available: false });
   });
 });
 
