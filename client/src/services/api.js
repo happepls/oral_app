@@ -419,19 +419,22 @@ export const userAPI = {
   },
 
   // Daily Recall state APIs (backend-authoritative switch count + completion)
-  async getRecallDailyState() {
+  async getRecallDailyState({ signal } = {}) {
     const response = await fetch(`${API_BASE_URL}/users/recall/daily-state`, {
       headers: getAuthHeaders(),
       credentials: 'include',
+      signal,
     });
     return handleResponse(response);
   },
 
-  async incrementRecallSwitch() {
+  async incrementRecallSwitch({ expectedCount, signal } = {}) {
     const response = await fetch(`${API_BASE_URL}/users/recall/switch`, {
       method: 'POST',
       headers: getAuthHeaders(),
       credentials: 'include',
+      signal,
+      body: JSON.stringify({ expected_switch_count: expectedCount }),
     });
     return handleResponse(response);
   },

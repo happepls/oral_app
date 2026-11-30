@@ -11,16 +11,19 @@ export function toRecallSentences(values, limit = 3) {
   const seen = new Set();
 
   for (const value of values) {
-    const text = String(value || '').replace(/\s+/g, ' ').trim();
+    const text = typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() : '';
     if (!text) continue;
     // CJK and Latin question/exclamation marks can be adjacent to the next
     // sentence; English full stops require whitespace + an uppercase starter
     // so abbreviations such as "e.g." are not split into fragments.
-    const parts = text.split(/(?<=[。！？!?])\s*|(?<=\.)\s+(?=[A-ZÀ-ÖØ-Þ])/u);
+    const parts = text.replace(
+      /([。！？!?]+[」』”’）】〉》»"')]*|\.[」』”’）】〉》»"')]*(?=\s+[A-ZÀ-ÖØ-Þ]))\s*/gu,
+      '$1\n'
+    ).split('\n');
     for (const part of parts) {
       const sentence = part.trim();
       const key = sentence.toLocaleLowerCase();
-      if (!sentence || seen.has(key)) continue;
+      if (!/[\p{L}\p{N}]/u.test(sentence) || seen.has(key)) continue;
       seen.add(key);
       sentences.push(sentence);
       if (sentences.length >= limit) return sentences;

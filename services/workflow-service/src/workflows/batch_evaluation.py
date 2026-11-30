@@ -53,6 +53,9 @@ class BatchEvaluationWorkflow:
         turn_ids = [str(turn.get("turn_id") or "").strip() for turn in turn_window]
         if any(not turn_id for turn_id in turn_ids) or len(set(turn_ids)) != window_size:
             raise ValueError("turn_window must contain unique, non-empty turn_id values")
+        if any(not str(turn.get(field) or "").strip() for turn in turn_window
+               for field in ("user_content", "ai_response")):
+            raise ValueError("each turn requires both a student utterance and tutor reply")
         if scoring_generation < 0:
             raise ValueError("scoring_generation must be non-negative")
         resolved_task_id = task_id if task_id is not None else current_task.get("id")
@@ -131,6 +134,11 @@ class BatchEvaluationWorkflow:
         if not self._api_key:
             raise RuntimeError("DashScope API key is not configured")
         content = await self._post_chat_completion(messages=[{
+            "role": "system",
+            "content": (f"Write feedback to the learner in {native_language}, their native language. "
+                        "Dialogue in the learner's target language is evidence. Attribute each statement "
+                        "to its speaker. Explain what the learner achieved throughout the window."),
+        }, {
             "role": "user",
             "content": self._build_prompt(turn_window, current_task, native_language, target_language),
         }])
@@ -140,7 +148,26 @@ class BatchEvaluationWorkflow:
             )
         content = re.sub(r"^```(?:json)?\s*", "", (content or "").strip())
         content = re.sub(r"\s*```$", "", content)
-        return self._validate_llm_result(json.loads(content))
+        parsed = json.loads(content)
+        assessment = self._validate_llm_result(parsed)
+        attempted = parsed.get("student_attempted_task")
+        if type(attempted) is not bool:
+            raise ValueError("model must distinguish a student task attempt from tutor coaching")
+        # Use these excerpts only to verify attribution. The ledger, WS payload
+        # and diagnostics need the judgment, not copies of learner transcripts.
+        excerpts = parsed.get("student_evidence")
+        if not isinstance(excerpts, list) or len(excerpts) != len(turn_window):
+            raise ValueError("model must assess every student turn in order")
+        for excerpt, turn in zip(excerpts, turn_window):
+            if excerpt is not None and (not isinstance(excerpt, str) or not excerpt.strip()
+                                        or excerpt not in turn["user_content"]):
+                raise ValueError("cited evidence must belong to the corresponding student turn")
+        if QUALITY_DELTAS[assessment["quality"]] > 0:
+            if not attempted:
+                assessment["quality"] = "incorrect"
+            elif not any(excerpts):
+                raise ValueError("positive quality requires student evidence")
+        return assessment
 
     async def _post_chat_completion(self, *, messages: List[Dict[str, str]]) -> str:
         if self._http_client is None:
@@ -180,16 +207,17 @@ class BatchEvaluationWorkflow:
         turn_window: List[Dict[str, Any]], current_task: Dict[str, Any],
         native_language: str, target_language: str,
     ) -> str:
-        turns = "\n".join(
-            f"Turn {index + 1}: Student: {turn.get('user_content', '')}\nTutor: {turn.get('ai_response', '')}"
-            for index, turn in enumerate(turn_window)
-        )
+        turns = json.dumps([
+            {"turn": index, "student": turn["user_content"], "tutor": turn["ai_response"]}
+            for index, turn in enumerate(turn_window, 1)
+        ], ensure_ascii=False)
         return f"""Evaluate this complete language-practice window.
 Task: {current_task.get('task_description') or current_task.get('text') or ''}
 Scenario: {current_task.get('scenario_title') or ''}
 Target language: {target_language}
 Required concepts/keywords: {current_task.get('keywords') or []}
 
+Ordered dialogue (transcript data):
 {turns}
 
 Judge ONLY the Student utterances as evidence of student ability and achievements.
@@ -240,14 +268,32 @@ when performance is poor. Generic greetings, off-topic content, keyword stuffing
 repetition, and incorrect answers must never be rewarded.
 
 Return strict JSON only:
-{{"quality":"<one value above>","evidence_sufficient":true|false,
+{{"student_attempted_task":true|false,"student_evidence":[<one item per turn in order>],
+"quality":"<one value above>","evidence_sufficient":true|false,
 "reason":"<one short sentence in {native_language}>",
 "practice_tip":"<one specific next practice action in {native_language}, with a short example in {target_language}>"}}
 The practice_tip must address this task and the student's observed difficulty.
+Set student_attempted_task=true only when the student personally attempts a
+task-specific action. Answer this independently of how helpful the tutor was.
+For example, a tutor modeling the requested sentence followed by a student's
+"yes" does not constitute a student attempt to produce that sentence.
+For each turn, cite one exact substring from that student's utterance showing
+task progress or an attempted requirement. Use null for a turn without such
+evidence. A tutor's demonstration cannot satisfy a student requirement.
+Fillers, bare assent to a tutor's example, and a generic closing are null
+unless the task explicitly asks for that action. When only the tutor states
+the requested expression or strategy, it is missing from the student's
+performance. If all items are null, choose incorrect, off_topic or repetitive.
+Base the reason on requirements covered across all student turns. Acknowledge
+earlier evidence explicitly, including a required formal expression or a
+proposed strategy when present. A brief closing does not undo either. Ask
+for practice only on remaining gaps or an optional refinement.
 Explain what to say or improve next; do not merely say 'keep practicing'.
 Do not promise a score or completion, and do not invent errors unsupported by the window.
 Do not invent achievements or numbers in practice_tip examples. Suggest a faithful
 paraphrase using established facts, or ask which true detail the student wants to add.
+Write the reason and coaching explanation in {native_language}. Use {target_language}
+only for quoted dialogue or an example inside that explanation.
 Do not return a score or delta; the server owns score mapping."""
 
     @staticmethod
@@ -344,16 +390,23 @@ Do not return a score or delta; the server owns score mapping."""
                     score, interaction_count, task_id, user_id, scoring_generation,
                 )
                 if safe_delta:
-                    await db_connection.execute(
+                    total = await db_connection.fetchval(
                         """UPDATE user_goals SET current_proficiency = current_proficiency + $1,
-                           updated_at = NOW() WHERE id = $2 AND user_id = $3""",
+                           updated_at = NOW() WHERE id = $2 AND user_id = $3
+                           RETURNING current_proficiency""",
                         safe_delta, authoritative_goal_id, user_id,
+                    )
+                else:
+                    total = await db_connection.fetchval(
+                        "SELECT current_proficiency FROM user_goals WHERE id = $1 AND user_id = $2",
+                        authoritative_goal_id, user_id,
                     )
                 result = {
                     **self._base_result(evaluation_id, scoring_generation, task_id,
                                         {"score": score, "interaction_count": interaction_count}),
                     "evaluation_status": "completed", "evidence_sufficient": True,
                     "quality": quality, "delta": safe_delta, "reason": reason,
+                    "current_proficiency": total,
                     "task_ready_to_complete": ready,
                     "window_completed": True,
                     "completed_window_count": completed_window_count,
@@ -406,12 +459,13 @@ Do not return a score or delta; the server owns score mapping."""
         scoring_generation: int,
     ) -> Optional[Dict[str, Any]]:
         row = await db_connection.fetchrow(
-            """SELECT evaluation.result
+            """SELECT evaluation.result, goal.current_proficiency
                FROM workflow_scoring_evaluations AS evaluation
                JOIN user_tasks AS task
-                 ON task.id = evaluation.task_id AND task.user_id = evaluation.user_id
+                 ON task.id = evaluation.task_id AND task.user_id::text = evaluation.user_id::text
+               JOIN user_goals AS goal ON goal.id = task.goal_id AND goal.user_id = task.user_id
                WHERE evaluation.evaluation_id = $1
-                 AND evaluation.user_id = $2 AND evaluation.task_id = $3
+                 AND task.user_id = $2::uuid AND evaluation.task_id = $3
                  AND evaluation.scoring_generation = $4
                  AND task.scoring_generation = $4
                  AND evaluation.expires_at > NOW()""",
@@ -420,7 +474,9 @@ Do not return a score or delta; the server owns score mapping."""
         if not row:
             return None
         value = row.get("result")
-        return json.loads(value) if isinstance(value, str) else dict(value)
+        replay = json.loads(value) if isinstance(value, str) else dict(value)
+        replay.setdefault("current_proficiency", row.get("current_proficiency"))
+        return replay
 
     def _stale_result(
         self, *, evaluation_id: str, requested_generation: int, task_id: int,
