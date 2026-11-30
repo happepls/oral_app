@@ -82,6 +82,17 @@ def plan_job(gh, run, attempt):
     return latest
 
 
+def check_active_attempt(token, run_id, attempt, artifact):
+    gh = ApprovalAPI(token)
+    try:
+        run = gh.get(f'actions/runs/{run_id}')
+        require(run['run_attempt'] == int(attempt) and run['status'] == 'in_progress',
+                'deploy_attempt_no_longer_active')
+        require(f'release-plan-{plan_job(gh, run, int(attempt))}' == artifact, 'plan_producer_changed')
+    except (OSError, ValueError, TypeError, KeyError):
+        raise ReleaseError('active_attempt_unavailable') from None
+
+
 def read_plan(archive, metadata, commit, phase):
     require(len(archive) == metadata['size_in_bytes'] and
             'sha256:' + hashlib.sha256(archive).hexdigest() == metadata['digest'], 'artifact_digest_mismatch')

@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import guaji_rollout as host
 
@@ -39,7 +39,7 @@ class GuajiRolloutTests(unittest.TestCase):
             return self.plan["commit"]
         self.fail("unexpected command")
 
-    def invoke(self, fail_service=None, gate_responses=None):
+    def invoke(self, fail_service=None, gate_responses=None, check_attempt=lambda: None):
         def run(cmd, **opts):
             if "up" in cmd:
                 services = cmd[cmd.index("150") + 1:]
@@ -53,7 +53,7 @@ class GuajiRolloutTests(unittest.TestCase):
              patch.object(host, "running", lambda s: [self.started[s], "running", "healthy"]), \
              patch.object(subprocess, "run", run), contextlib.redirect_stdout(io.StringIO()), \
              patch.object(host.GitHub, "gates", side_effect=gate_responses, return_value=self.plan["gates"]):
-            host.rollout(self.plan, self.plan["phase"], "runner", "synthetic-token")
+            host.rollout(self.plan, self.plan["phase"], "runner", "synthetic-token", check_attempt)
 
     def test_backend_preserves_client_and_previous_image_identifiers(self):
         self.invoke()
@@ -80,6 +80,13 @@ class GuajiRolloutTests(unittest.TestCase):
         gates = self.plan["gates"]
         with self.assertRaisesRegex(RuntimeError, "check attempts changed"):
             self.invoke(gate_responses=[gates, gates, {"ci.yml": [11, 2]}])
+        self.assertEqual(self.up, [["workflow-service"], ["workflow-service"]])
+        self.assertEqual(self.original, self.app.read_text())
+
+    def test_cancelled_attempt_after_service_start_rolls_back(self):
+        check = Mock(side_effect=[None, None, RuntimeError("deploy job cancelled")])
+        with self.assertRaisesRegex(RuntimeError, "cancelled"):
+            self.invoke(check_attempt=check)
         self.assertEqual(self.up, [["workflow-service"], ["workflow-service"]])
         self.assertEqual(self.original, self.app.read_text())
 

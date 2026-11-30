@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 
-from guaji_approval import obtain_plan
+from guaji_approval import obtain_plan, check_active_attempt
 from release_gates import GitHub, ReleaseError, host_files
 
 
@@ -85,7 +85,7 @@ def atomic_write(path, content):
         Path(name).unlink(missing_ok=True)
 
 
-def rollout(plan, phase, actor, token):
+def rollout(plan, phase, actor, token, check_attempt):
     validate(plan)
     if phase != plan["phase"] or phase not in ("backend", "client"):
         raise ValueError("release phase differs from the approved plan")
@@ -94,6 +94,7 @@ def rollout(plan, phase, actor, token):
     def check_candidate():
         if not plan.get("gates") or gh.gates(plan["commit"]) != plan["gates"]:
             raise RuntimeError("master or required check attempts changed during release")
+        check_attempt()
     selected = BACKENDS if phase == "backend" else (CLIENT,)
     app = Path("compose.app.yaml")
     original = app.read_text()
@@ -186,7 +187,7 @@ def main():
         raise SystemExit("install the reviewed host release scripts before deploying")
     with open(".release.lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        rollout(plan, phase, actor, token)
+        rollout(plan, phase, actor, token, lambda: check_active_attempt(token, run_id, attempt, artifact))
 
 
 if __name__ == "__main__":
