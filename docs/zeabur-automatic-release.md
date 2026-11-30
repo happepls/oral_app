@@ -1,5 +1,7 @@
 # Zeabur 五个后端自动发布
 
+本文记录迁移前的流程。现行生产发布入口和审批步骤见 [guaji-1 发布手册](guaji-1-release.md)。
+
 目前 Zeabur 的 Git 来源服务使用服务端 Dockerfile 覆盖，`FROM` 曾固定在
 `12381c9`。GitHub 合并、镜像推送及 Zeabur 面板的 Git SHA 更新，都不会自动
 替换这个 FROM。`Zeabur Production Release` 补齐该步骤。

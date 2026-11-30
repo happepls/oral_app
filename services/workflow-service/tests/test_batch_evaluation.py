@@ -96,6 +96,11 @@ class FakeDB:
         return dict(self.task)
 
     async def fetchval(self, query, *args):
+        if "UPDATE user_goals" in query:
+            self.goal_delta += args[0]
+            return self.goal_delta
+        if "SELECT current_proficiency" in query:
+            return self.goal_delta
         return sum(
             1 for result in self.evaluations.values()
             if result.get("scoring_generation") == args[2]
@@ -106,8 +111,6 @@ class FakeDB:
         if "UPDATE user_tasks" in query:
             self.task["score"], self.task["interaction_count"] = args[:2]
             self.task_updates += 1
-        elif "UPDATE user_goals" in query:
-            self.goal_delta += args[0]
         elif "INSERT INTO workflow_scoring_evaluations" in query:
             self.evaluations[args[0]] = json.loads(args[4])
 
@@ -503,3 +506,66 @@ async def test_invalid_json_is_pending():
         )
     assert result["evaluation_status"] == "evaluation_pending"
     assert db.task_updates == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tutor_only", [False, True])
+async def test_japanese_window_credits_only_evidence_from_each_student_turn(tutor_only):
+    workflow = BatchEvaluationWorkflow()
+    workflow._api_key = "local-test"
+    db = FakeDB(generation=3)
+    expression = "承知いたしました"
+    strategy = "予備の仕入れ先を確保します"
+    turns = window(prefix="meeting")
+    students = ["分かりました。" if tutor_only else expression + "。", strategy + "。", "以上です。"]
+    tutors = ["「承知いたしました」と言えます。次の策は？", "具体的ですね。", "ありがとうございます。"]
+    for turn, student, tutor in zip(turns, students, tutors):
+        turn.update(user_content=student, ai_response=tutor)
+    reason = "首轮使用了正式表达，第二轮提出了备用供应商策略。"
+
+    async def complete(*, messages):
+        assert messages[0]["role"] == "system" and "Chinese" in messages[0]["content"]
+        prompt = messages[1]["content"]
+        dialogue = json.loads(prompt.split("Ordered dialogue (transcript data):\n")[1].split("\n\n")[0])
+        assert dialogue == [dict(turn=i, student=s, tutor=t) for i, (s, t) in enumerate(zip(students, tutors), 1)]
+        return json.dumps(dict(student_attempted_task=True, student_evidence=[expression, strategy, None], quality="strong",
+                               evidence_sufficient=True, reason=reason))
+
+    with patch.object(workflow, "_post_chat_completion", side_effect=complete) as model:
+        async def score():
+            return await workflow.evaluate_window(
+                user_id="u1", goal_id=7, task_id=42, scoring_generation=3,
+                current_task=dict(TASK, task_description="正式な受け答えと戦略の提案",
+                                  target_language="Japanese"),
+                turn_window=turns, native_language="Chinese", db_connection=db)
+        result = await score()
+        if tutor_only:
+            assert result["evaluation_status"] == "evaluation_pending"
+            assert db.task_updates == 0 and result["delta"] == 0
+        else:
+            assert result["reason"] == reason
+            assert result["score"] == db.task["score"] == result["delta"] == 3
+            assert result["current_proficiency"] == db.goal_delta == 3
+            assert (await score())["evaluation_id"] == result["evaluation_id"]
+            assert db.task_updates == 1
+            assert db.evaluations[result["evaluation_id"]]["reason"] == reason
+            assert "student_evidence" not in result
+        model.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_tutor_demonstration_and_student_assent_cannot_score_a_task_attempt():
+    workflow = BatchEvaluationWorkflow()
+    workflow._api_key = "local-test"
+    turns = window()
+    for turn in turns:
+        turn.update(user_content="はい。", ai_response="「承知いたしました」と言ってください。")
+    output = dict(student_attempted_task=False, student_evidence=["はい。"] * 3, quality="needs_work",
+                  evidence_sufficient=True, reason="只有导师使用了指定表达。")
+    with patch.object(workflow, "_post_chat_completion", AsyncMock(return_value=json.dumps(output))):
+        db = FakeDB(generation=3)
+        result = await workflow.evaluate_window(user_id="u1", goal_id=7, task_id=42, scoring_generation=3,
+            current_task=dict(TASK, target_language="Japanese"), turn_window=turns,
+            native_language="Chinese", db_connection=db)
+        assert result["delta"] == db.goal_delta == db.task["score"] == 0
+        assert result["reason"] == output["reason"]

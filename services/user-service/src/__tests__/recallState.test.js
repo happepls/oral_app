@@ -71,9 +71,17 @@ describe('incrementRecallSwitch', () => {
     expect(res.body).toEqual({ success: true, data: { switch_count: 1 } });
     expect(db.query.mock.calls[0][0]).toContain('INSERT INTO recall_daily_state');
     expect(db.query.mock.calls[0][0]).toContain('ON CONFLICT');
-    expect(db.query.mock.calls[0][0]).toContain('switch_count = recall_daily_state.switch_count + 1');
+    expect(db.query.mock.calls[0][0]).toContain('THEN recall_daily_state.switch_count + 1');
     expect(db.query.mock.calls[0][0]).toContain('RETURNING switch_count');
-    expect(db.query.mock.calls[0][1]).toEqual(['u1']);
+    expect(db.query.mock.calls[0][1]).toEqual(['u1', null]);
+  });
+
+  test('retry supplies the original expected count and gets the stored variant', async () => {
+    db.query.mockResolvedValue({ rows: [{ switch_count: 2 }] });
+    const res = mockRes();
+    await userController.incrementRecallSwitch({ ...reqWith(), body: { expected_switch_count: 1 } }, res);
+    expect(db.query.mock.calls[0][1]).toEqual(['u1', 1]);
+    expect(res.body.data.switch_count).toBe(2);
   });
 
   test('returns server count on subsequent switch', async () => {

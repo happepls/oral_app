@@ -1296,19 +1296,25 @@ exports.getRecallDailyState = async (req, res) => {
 };
 
 exports.incrementRecallSwitch = async (req, res) => {
+    const expected = req.body?.expected_switch_count;
+    if (expected !== undefined && (!Number.isInteger(expected) || expected < 0 || expected > 2147483647)) {
+        return res.status(400).json({ success: false, error: 'Invalid expected switch count' });
+    }
     try {
         const db = require('../models/db');
-        // Idempotent per-day row: first switch inserts with count=1, subsequent
-        // switches bump the existing row's count. UNIQUE(user_id, state_date)
-        // anchors the conflict target.
+        // A retried request or another tab can already have selected the next
+        // variant. Return that stored count without consuming a second switch.
         const result = await db.query(
             `INSERT INTO recall_daily_state (user_id, state_date, switch_count)
-             VALUES ($1, CURRENT_DATE, 1)
+             VALUES ($1, CURRENT_DATE, CASE WHEN COALESCE($2::int, 0) = 0 THEN 1 ELSE 0 END)
              ON CONFLICT (user_id, state_date)
-             DO UPDATE SET switch_count = recall_daily_state.switch_count + 1,
+             DO UPDATE SET switch_count = CASE
+                               WHEN $2::int IS NULL OR recall_daily_state.switch_count = $2
+                               THEN recall_daily_state.switch_count + 1
+                               ELSE recall_daily_state.switch_count END,
                            updated_at = NOW()
              RETURNING switch_count`,
-            [req.user.id]
+            [req.user.id, expected ?? null]
         );
         res.json({ success: true, data: { switch_count: result.rows[0].switch_count } });
     } catch (error) {

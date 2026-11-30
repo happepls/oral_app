@@ -1644,7 +1644,7 @@ function Conversation() {
         analyticsEndProofRef.current = data.payload?.proof || null;
         return;
       }
-      console.log('Received JSON message:', data);
+      console.log('Received JSON message:', data.type);
 
       // Handle different message types
       switch (data.type) {
@@ -1672,7 +1672,7 @@ function Conversation() {
            setIsRestoringSession(false);
            setIsConnected(true);
            setWebSocketError(null);
-           console.log('Session restored:', restored);
+           console.log('Session restored:', restored.task_id, restored.scoring_generation);
            break;
         }
         case 'connection_established':
@@ -2182,7 +2182,7 @@ function Conversation() {
         }
         case 'user_proficiency_feedback':
            // Handle proficiency feedback from workflow service
-           console.log('📊 Proficiency Feedback:', data.payload);
+           console.log('Proficiency feedback:', data.payload?.evaluation_id);
            break;
         case 'proficiency_update':
            // Handle proficiency update notification with deduplication
@@ -2226,7 +2226,7 @@ function Conversation() {
                lastSeenTaskIdRef.current = newTaskId;
            }
 
-           console.log('📈 Proficiency Update:', profPayload);
+           console.log('Proficiency update:', updateKey, profPayload.evaluation_status, profPayload.turn_ids?.length);
            const delta = profPayload.delta || profPayload.proficiency_delta || 0;
            const total = profPayload.total || profPayload.current_proficiency || 0;
            const taskScore = Number(profPayload.score ?? profPayload.task_score ?? 0);

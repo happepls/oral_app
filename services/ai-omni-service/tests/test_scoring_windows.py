@@ -262,14 +262,15 @@ async def test_failed_window_freezes_and_queues_new_turn_without_progress():
 
 @pytest.mark.asyncio
 async def test_workflow_failure_retries_at_one_two_four_seconds():
+    identity = dict(evaluation_id="abc", task_id=9, scoring_generation=3)
     responses = [
         SimpleNamespace(status_code=503),
         SimpleNamespace(status_code=401),
         SimpleNamespace(status_code=200, json=lambda: {
-            "data": {"evaluation_status": "evaluation_pending"}
+            "data": {**identity, "evaluation_status": "evaluation_pending"}
         }),
         SimpleNamespace(status_code=200, json=lambda: {
-            "data": {"evaluation_status": "evaluated", "delta": 0}
+            "data": {**identity, "evaluation_status": "evaluated", "delta": 0}
         }),
     ]
 
@@ -284,7 +285,7 @@ async def test_workflow_failure_retries_at_one_two_four_seconds():
             return responses.pop(0)
 
     sleep = AsyncMock()
-    payload = {"evaluation_id": "abc", "turn_window": [{}, {}, {}]}
+    payload = {**identity, "turn_window": [{}, {}, {}]}
     with patch.object(omni.httpx, "AsyncClient", return_value=Client()), patch.object(
         omni.asyncio, "sleep", sleep
     ):
@@ -296,14 +297,15 @@ async def test_workflow_failure_retries_at_one_two_four_seconds():
 
 @pytest.mark.asyncio
 async def test_missing_required_ready_token_retries_same_evaluation():
+    identity = dict(evaluation_id="same-eval", task_id=9, scoring_generation=3)
     responses = [
         SimpleNamespace(status_code=200, json=lambda: {"data": {
-            "evaluation_status": "completed",
+            **identity, "evaluation_status": "completed",
             "readiness_intent": {"ready": True},
             "ready_token": None,
         }}),
         SimpleNamespace(status_code=200, json=lambda: {"data": {
-            "evaluation_status": "completed",
+            **identity, "evaluation_status": "completed",
             "readiness_intent": {"ready": True},
             "ready_token": "ready-token",
         }}),
@@ -320,7 +322,7 @@ async def test_missing_required_ready_token_retries_same_evaluation():
             return responses.pop(0)
 
     sleep = AsyncMock()
-    payload = {"evaluation_id": "same-eval", "turn_window": [{}, {}, {}]}
+    payload = {**identity, "turn_window": [{}, {}, {}]}
     with patch.object(omni.httpx, "AsyncClient", return_value=Client()), patch.object(
         omni.asyncio, "sleep", sleep
     ):
@@ -336,6 +338,44 @@ def test_reset_generation_uses_a_new_window_and_evaluation_identity():
         "u", 1, 2, 1
     )
     assert omni._scoring_evaluation_id(0, turns) != omni._scoring_evaluation_id(1, turns)
+
+
+def test_new_window_uses_speech_order_and_preserves_claim_on_retry():
+    turns = [{"turn_id": str(order), "turn_order": order} for order in (1, 3, 4, 2)]
+    state = {"turns": turns[:3], "queue": turns[3:]}
+    window, identity = omni._claim_scoring_evaluation(state, 3, "first")
+    assert [turn["turn_order"] for turn in window] == [1, 2, 3]
+    state["evaluator_owner"] = None
+    assert omni._claim_scoring_evaluation(state, 3, "reconnect") == (window, identity)
+    omni._clear_scoring_claim(state)
+    state.update(awaiting_fourth=True)
+    state["queue"].append(dict(turn_id="late", turn_order=0))
+    extended, _ = omni._claim_scoring_evaluation(state, 3, "extend")
+    assert [t["turn_id"] for t in extended] == ["1", "2", "3", "late"]
+
+
+@pytest.mark.asyncio
+async def test_legacy_result_replay_keeps_restored_goal_total():
+    callback = callback_for()
+    callback.user_context["active_goal"]["current_proficiency"] = 5
+    current = {**task(), "score": 2, "interaction_count": 3}
+    result = dict(task_id=9, evaluation_id="legacy", scoring_generation=2, delta=2,
+                  score=2, interaction_count=3, reason="Already scored")
+    await omni._emit_scoring_result(callback, current, 9, ["one", "two", "three"], result, "token")
+    assert callback._safe_send.await_args.args[0]["payload"]["total"] == 5
+
+
+@pytest.mark.asyncio
+async def test_unrelated_workflow_result_never_reaches_the_page(monkeypatch):
+    identity = dict(evaluation_id="window", task_id=9, scoring_generation=3)
+    response = SimpleNamespace(status_code=200, json=lambda: {"data": {
+        **identity, "evaluation_id": "different", "evaluation_status": "completed", "delta": 3,
+    }})
+    transport = AsyncMock()
+    transport.__aenter__.return_value.post.return_value = response
+    monkeypatch.setattr(omni.httpx, "AsyncClient", lambda **kwargs: transport)
+    monkeypatch.setattr(omni.asyncio, "sleep", AsyncMock())
+    assert await omni._post_scoring_window(identity, "token") is None
 
 
 @pytest.mark.asyncio

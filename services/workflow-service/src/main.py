@@ -204,7 +204,7 @@ class BatchEvaluateRequest(BaseModel):
     user_id: str
     goal_id: int
     task_id: int
-    evaluation_id: str = Field(min_length=1, max_length=128)
+    evaluation_id: str = Field(pattern="^[0-9a-f]{64}$")
     scoring_generation: int = Field(ge=0)
     current_task: Dict[str, Any]
     native_language: str = "English"
@@ -296,7 +296,7 @@ async def batch_evaluate_proficiency(
     """
     try:
         logger.info(
-            f"[BATCH_EVAL] goal={request.goal_id} task={request.task_id} "
+            f"[BATCH_EVAL] id={request.evaluation_id[:16]} goal={request.goal_id} task={request.task_id} "
             f"generation={request.scoring_generation} turns={len(request.turn_window)}"
         )
         result = await batch_evaluation_workflow.evaluate_window(
@@ -313,7 +313,7 @@ async def batch_evaluate_proficiency(
             redis_client=cache.client if cache.is_connected() else None,
         )
         logger.info(
-            f"[BATCH_EVAL] result: task={request.task_id} "
+            f"[BATCH_EVAL] result: id={request.evaluation_id[:16]} task={request.task_id} "
             f"status={result.get('evaluation_status')} "
             f"requested_generation={request.scoring_generation} "
             f"current_generation={result.get('current_scoring_generation', result.get('scoring_generation'))} "

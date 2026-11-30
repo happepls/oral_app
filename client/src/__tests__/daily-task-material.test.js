@@ -10,6 +10,12 @@ const scenario = (title, status = 'in_progress') => ({
 });
 
 describe('daily recall material selection', () => {
+  test('keeps closing quotes and skips punctuation before applying the three-line limit', () => {
+    expect(toRecallSentences(['」', '！？', null, '「承知しました。」次に進みます。', '『本当！？』'])).toEqual([
+      '「承知しました。」', '次に進みます。', '『本当！？』',
+    ]);
+  });
+
   test('normalizes model paragraphs into at most three recall sentences', () => {
     expect(toRecallSentences([
       'First sentence. Second sentence. Third sentence. Fourth sentence.',

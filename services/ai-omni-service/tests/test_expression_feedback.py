@@ -410,6 +410,7 @@ async def test_realtime_audio_and_text_are_not_blocked_by_feedback(transport, mo
     monkeypatch.setattr(omni, "save_single_message", AsyncMock())
     scorer = AsyncMock()
     monkeypatch.setattr(omni, "_evaluate_scene_turn_progress", scorer)
+    cb.pending_scoring_input = (cb.audio_evidence.identity(), cb.current_turn_id)
     cb.on_event({"type": "response.created", "response": {"id": "a1"}})
     cb.on_event({"type": "response.audio_transcript.done", "response_id": "a1", "transcript": "Try that again."})
     await asyncio.wait_for(started.wait(), 1)

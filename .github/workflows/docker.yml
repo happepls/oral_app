@@ -172,6 +172,8 @@ jobs:
           type=sha,prefix=
 
     - name: Build and push client
+      # The production release builds master’s client after its scoring backends pass.
+      if: github.ref != 'refs/heads/master'
       uses: docker/build-push-action@v5
       with:
         context: ./client

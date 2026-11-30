@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+from urllib.error import HTTPError
 from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -51,11 +52,13 @@ class DailyTests(unittest.TestCase):
         self.assertEqual(["resource_two_windows"], monitor.evaluate(data, bands)["reasons"])
 
     def test_backup_staleness_does_not_require_two_days(self):
-        data = sample()
-        data["backup_completed_at_epoch"] = data["generated_at_epoch"] - 27 * 3600
-        data["backup_age_hours"] = 27
-        result = monitor.evaluate(monitor.validate_aggregate(data), monitor.parse_bands(ROOT / "bands.yaml"))
-        self.assertIn("backup_stale", result["reasons"])
+        for seconds, stale in [(26 * 3600, False), (26 * 3600 + 1, True)]:
+            data = sample()
+            data["backup_completed_at_epoch"] = data["generated_at_epoch"] - seconds
+            data.update(backup_age_hours=seconds / 3600, previous_five_xx_rate=0)
+            result = monitor.evaluate(monitor.validate_aggregate(data), monitor.parse_bands(ROOT / "bands.yaml"))
+            self.assertEqual(stale, 'backup_stale' in result['reasons'])
+            self.assertEqual('diagnose' if stale else 'observe', result['severity'])
 
     def test_empty_and_partial_metrics_rejected(self):
         for data in ({}, {"five_xx_rate": 0}, {"available": False}):
@@ -83,21 +86,28 @@ class DailyTests(unittest.TestCase):
         result = monitor.evaluate(monitor.validate_aggregate(data), monitor.parse_bands(ROOT / 'bands.yaml'))
         self.assertEqual(['previous_window_unavailable'], result['reasons'])
 
+    def test_cached_response_from_before_utc_midnight_rejected(self):
+        data = sample()
+        midnight = data['window_end_epoch'] + 86400
+        data.update(generated_at_epoch=midnight - 1, source_last_observed_epoch=midnight - 30)
+        with self.assertRaisesRegex(ValueError, 'previous complete UTC day'):
+            monitor.validate_aggregate(data, now=midnight)
+
     def test_fetch_auth_deadline_and_numeric_payload(self):
         opener = Mock()
         opener.open.return_value = Response(json.dumps(sample()).encode())
-        self.assertEqual(1000, daily.collect('https://monitor.example/daily', 'x' * 32, opener)['sample_count'])
+        self.assertEqual(1000, daily.collect('x' * 32, opener)['sample_count'])
         request = opener.open.call_args.args[0]
+        self.assertEqual('https://guajiguaji.top/api/users/monitoring/daily', request.full_url)
         self.assertEqual('Bearer ' + 'x' * 32, request.get_header('Authorization'))
         self.assertEqual('oral-app-daily-monitor/1.0', request.get_header('User-agent'))
         self.assertEqual(15, opener.open.call_args.kwargs['timeout'])
 
-    def test_unsafe_urls_are_rejected_before_network(self):
-        for url in ('http://monitor.example', 'https://user:pass@monitor.example', '', 'https://monitor.example/#fragment'):
-            opener = Mock()
-            with self.subTest(url=url), self.assertRaises(ValueError):
-                daily.collect(url, 'x' * 32, opener)
-            opener.open.assert_not_called()
+    def test_missing_token_fails_before_network(self):
+        opener = Mock()
+        with self.assertRaisesRegex(daily.CollectionFailure, '^daily_read_token_missing$'):
+            daily.collect('', opener)
+        opener.open.assert_not_called()
 
     def test_redirect_does_not_forward_credentials(self):
         self.assertIsNone(daily.NoRedirect().redirect_request(None, None, 302, '', {}, 'https://elsewhere.example'))
@@ -110,7 +120,24 @@ class DailyTests(unittest.TestCase):
             opener = Mock()
             opener.open.return_value = Response(body, content_type, status)
             with self.subTest(status=status, body_len=len(body)), self.assertRaises(ValueError):
-                daily.collect('https://monitor.example', 'x' * 32, opener)
+                daily.collect('x' * 32, opener)
+
+    def test_http_errors_only_expose_allowlisted_reasons(self):
+        for status, body, reason in [
+            (401, b'private credential message', 'daily_auth_denied'),
+            (403, b'private response', 'daily_auth_denied'),
+            (503, b'{"reason":"daily_coverage_insufficient"}', 'daily_coverage_insufficient'),
+            (503, b'{"reason":"daily_backup_record_missing"}', 'daily_backup_record_missing'),
+            (503, b'{"reason":"private dependency details"}', 'daily_source_unavailable'),
+            (503, b'{"reason":[]}', 'daily_source_unavailable'),
+            (503, b'private' * 1024, 'daily_source_unavailable')
+        ]:
+            raw = Response(body)
+            error = HTTPError(daily.DAILY_URL, status, 'private reason', raw.headers, raw)
+            opener = Mock()
+            opener.open.side_effect = error
+            with self.subTest(status=status, reason=reason), self.assertRaisesRegex(daily.CollectionFailure, f'^{reason}$'):
+                daily.collect('x' * 32, opener)
 
     def test_timeout_persists_only_fixed_failure_reason(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(daily, 'collect', side_effect=TimeoutError('private token')):
@@ -120,9 +147,9 @@ class DailyTests(unittest.TestCase):
                 self.assertEqual(1, daily.main())
             self.assertNotIn('private token', output.getvalue())
             self.assertFalse((path / 'daily-metrics.json').exists())
-            result = json.loads((path / 'zeabur-aggregate-evaluation.json').read_text())
+            result = json.loads((path / 'guaji-1-aggregate-evaluation.json').read_text())
             self.assertEqual('diagnose', result['severity'])
-            self.assertEqual(['daily_aggregate_unavailable'], result['reasons'])
+            self.assertEqual(['daily_source_unavailable'], result['reasons'])
 
 
 class BackupTests(unittest.TestCase):

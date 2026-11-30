@@ -1,7 +1,7 @@
 const { test, expect } = require('@playwright/test');
 const { installManualRecorder } = require('./fixtures/manual-recall-recorder');
 
-const target = 'この結果は、主にスケジュール調整の遅れによるものです。';
+const target = '「承知しました。」';
 async function setup(page, fallback = false) {
   await installManualRecorder(page);
   const user = { id: 'recall-final-fixture', nickname: 'Recall', native_language: 'Chinese', target_language: 'jp' };
@@ -31,6 +31,7 @@ async function setup(page, fallback = false) {
     }
     if (url.includes('/tts')) {
       tts++;
+      expect(route.request().postDataJSON().text).toBe(target);
       return route.fulfill({ status: 503, json: { error: { code: 'upstream_unavailable', message: 'retry' } } });
     }
     if (url.includes('/profile')) data = url.includes('/v1/') ? user : { user };
@@ -38,7 +39,7 @@ async function setup(page, fallback = false) {
     else if (url.includes('/daily-state')) data = { completed: false, switch_count: 0 };
     else if (url.includes('/daily-recall')) {
       if (fallback) return route.fulfill({ status: 503, json: { detail: 'unavailable' } });
-      data = { topic: 'Synthetic Japanese', sentences: [target, '次の文です。'] };
+      data = { topic: 'Synthetic Japanese', sentences: ['」', target + '次の文です。'] };
     }
     return route.fulfill({ json: { success: true, data } });
   });
@@ -48,6 +49,7 @@ async function setup(page, fallback = false) {
 
 test('Japanese recording submits only on stop then enables memory step @critical', async ({ page }) => {
   const counts = await setup(page);
+  await expect(page.getByText(target, { exact: true })).toBeVisible();
   await page.getByRole('button', { name: /点击说话（跟读）/ }).click();
   await expect.poll(() => page.evaluate(() => window.recallRecorders[0]?.state)).toBe('recording');
   expect(counts.transcriptions()).toBe(0);

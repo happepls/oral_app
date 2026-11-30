@@ -460,6 +460,12 @@ class TestProgressAwareDailyMaterial:
             "Children collected candy.",
         ]
 
+    def test_daily_recall_quoted_sentences_and_punctuation(self):
+        material = {"sentences": ["」", "！？", None, "「承知しました。」次に進みます。", "『本当！？』"]}
+        assert _main_module._parse_daily_recall_text(json.dumps(material))["sentences"] == [
+            "「承知しました。」", "次に進みます。", "『本当！？』",
+        ]
+
     def test_daily_recall_parser_splits_cjk_without_spaces(self):
         parse = getattr(_main_module, "_parse_daily_recall_text")
         payload = json.dumps({
@@ -509,6 +515,22 @@ class TestProgressAwareDailyMaterial:
         assert "好きな料理は何ですか？" in avoid
 
     @pytest.mark.asyncio
+    async def test_truncated_legacy_and_damaged_current_cache_regenerate(self, fake_redis, user_id):
+        context = {"id": user_id, "active_goal": {"id": 7, "target_language": "Japanese"}}
+        suffix = f"{user_id}:7:{_main_module._lang_cache_slug('Japanese')}:{_main_module._today_utc_str()}:2"
+        broken = {"sentences": ["「承知しました。", "」", "次に進みます。"]}
+        for version in ("v3", "v4"):
+            await fake_redis.setex(f"daily_recall:{version}:{suffix}", 3600, json.dumps(broken))
+        material = {"topic": "進捗", "sentences": ["「承知しました。」", "次に進みます。", "ご確認ください。"]}
+        with patch.object(_main_module, "_generate_daily_recall_material", AsyncMock(return_value=material)) as generate:
+            fresh = await _main_module.handle_daily_recall(fake_redis, context, 2)
+            cached = await _main_module.handle_daily_recall(fake_redis, context, 2)
+        assert fresh == cached
+        assert fresh["sentences"] == material["sentences"]
+        assert fresh["target_language"] == "Japanese"
+        generate.assert_awaited_once()
+
+    @pytest.mark.asyncio
     async def test_daily_recall_variant_generates_fresh_cached_material(
         self, fake_redis, user_id
     ):
@@ -554,6 +576,7 @@ class TestSceneProgressWithoutMedia:
                     "id": 42,
                     "task_description": "询问菜单上的菜品名称和价格。",
                     "scenario_title": "在餐厅点餐",
+                    "scoring_generation": 3,
                 },
             },
         }
@@ -579,7 +602,7 @@ class TestSceneProgressWithoutMedia:
             "target_language": "Japanese",
             "score": 0,
             "interaction_count": 0,
-            "scoring_generation": 0,
+            "scoring_generation": 3,
             "keywords": [],
         }
 
@@ -589,7 +612,7 @@ class TestSceneProgressWithoutMedia:
         callback.phase_key = "user-1:Restaurant"
         callback.messages = [{"role": "user", "content": "この料理はいくらですか。"}]
         callback.user_context = {
-            "active_goal": {"current_task": {"scenario_title": "Restaurant"}}
+            "active_goal": {"current_task": {"scenario_title": "Restaurant", "scoring_generation": 3}}
         }
         callback.scenario = "Restaurant"
         callback.user_id = "user-1"

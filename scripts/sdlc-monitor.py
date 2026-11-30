@@ -119,7 +119,7 @@ def validate_aggregate(value: object, now: float | None = None) -> dict:
     end = value["window_end_epoch"]
     if not 0 <= now - generated <= 300:
         raise ValueError("aggregate generation time is stale or future")
-    if end != (generated // 86400) * 86400 or value["window_start_epoch"] != end - 86400:
+    if end != (now // 86400) * 86400 or value["window_start_epoch"] != end - 86400:
         raise ValueError("expected previous complete UTC day")
     if not 0 <= generated - value["source_last_observed_epoch"] <= 180:
         raise ValueError("source heartbeat is stale or future")

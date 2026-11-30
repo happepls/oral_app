@@ -668,13 +668,15 @@ def _claim_scoring_evaluation(state, scoring_generation, owner):
     """Claim the next immutable window; callers persist this under the lease."""
     active = state.setdefault("turns", [])
     queued = state.setdefault("queue", [])
-    while len(active) < 3 and queued:
-        active.append(queued.pop(0))
+    pending_id = state.get("pending_evaluation_id")
+    if not pending_id and not state.get("awaiting_fourth"):
+        # Either list can contain an earlier utterance after inbox or lease recovery.
+        available = sorted(active + queued, key=lambda turn: turn.get("turn_order", 0))
+        active[:], queued[:] = available[:3], available[3:]
     if len(active) < 3:
         state["frozen"] = False
         return None
 
-    pending_id = state.get("pending_evaluation_id")
     pending_started = float(state.get("evaluation_started_at") or 0)
     pending_owner = state.get("evaluator_owner")
     if pending_id and pending_owner and (
@@ -686,6 +688,8 @@ def _claim_scoring_evaluation(state, scoring_generation, owner):
         if not queued:
             state["frozen"] = False
             return None
+        # Keep the three already assessed turns fixed when extending their window.
+        queued.sort(key=lambda turn: turn.get("turn_order", 0))
         active.append(queued.pop(0))
         state["awaiting_fourth"] = False
 
@@ -748,7 +752,9 @@ async def _restore_progress_feedback(redis, user_id, goal_id, current_task):
     """Restore advisory feedback only; never restore a completion capability."""
     if redis is None or not goal_id or not current_task.get("id"):
         return None
-    generation = int(current_task.get("scoring_generation") or 0)
+    generation = current_task.get("scoring_generation")
+    if type(generation) is not int or generation < 0:
+        return None
     try:
         key = _scoring_window_key(user_id, goal_id, current_task["id"], generation)
         state = await _load_scoring_window(redis, key, generation)
@@ -759,7 +765,7 @@ async def _restore_progress_feedback(redis, user_id, goal_id, current_task):
                     and int(result.get("interaction_count", -1)) == int(current_task.get("interaction_count") or 0)
                     and int(result.get("score", -1)) == int(current_task.get("score") or 0)):
                 return {field: result.get(field) for field in (
-                    "task_id", "scoring_generation", "interaction_count",
+                    "evaluation_id", "task_id", "scoring_generation", "interaction_count",
                     "completion_blocker", "reason", "practice_tip",
                 )}
     except Exception as exc:
@@ -780,14 +786,18 @@ async def _post_scoring_window(payload, token):
                 )
             if resp.status_code == 200:
                 result = resp.json().get("data", {}) or {}
+                if any(result.get(field) != payload[field] for field in (
+                    "evaluation_id", "task_id", "scoring_generation",
+                )):
+                    raise ValueError("workflow response belongs to a different scoring window")
                 readiness_intent = result.get("readiness_intent") or {}
                 readiness_pending = (
                     bool(readiness_intent.get("ready"))
                     and not result.get("ready_token")
                     and int(result.get("score") or 0) < 9
                 )
-                if result.get("evaluation_status") not in (
-                    "evaluation_pending", "pending", "model_error"
+                if result.get("evaluation_status") in (
+                    "evaluated", "completed", "already_completed", "insufficient_evidence", "stale_generation",
                 ) and not readiness_pending:
                     return result
                 if readiness_pending:
@@ -1010,7 +1020,7 @@ def _apply_confirmed_task_context(
             "scenario_title": next_task.get("scenario_title", ""),
             "score": next_task.get("score", 0),
             "interaction_count": next_task.get("interaction_count", 0),
-            "scoring_generation": next_task.get("scoring_generation", 0),
+            "scoring_generation": next_task.get("scoring_generation"),
             "status": next_task.get("status", "pending"),
         }
     else:
@@ -1031,7 +1041,9 @@ async def _complete_earned_scene_task(callback, current_task):
     lock = callback.__dict__.setdefault("_earned_completion_lock", asyncio.Lock())
     async with lock:
         task_id = current_task["id"]
-        generation = int(current_task.get("scoring_generation") or 0)
+        generation = current_task.get("scoring_generation")
+        if type(generation) is not int or generation < 0:
+            return False
         completed = callback.__dict__.setdefault("_earned_completed_tasks", set())
         identity = (str(task_id), generation)
         if identity in completed:
@@ -1157,7 +1169,12 @@ async def _emit_scoring_result(callback, current_task, task_id, turn_ids, result
     score = int(result.get("score", current_score) or 0)
     count = int(result.get("interaction_count", interaction_count) or 0)
     reason = result.get("reason", "") or ""
-    total = int(((callback.user_context or {}).get("active_goal") or {}).get("current_proficiency") or 0) + delta
+    active_goal = (callback.user_context or {}).get("active_goal") or {}
+    total = result.get("current_proficiency")
+    if total is None:  # Previously persisted window, from before the total was recorded.
+        total = int(active_goal.get("current_proficiency") or 0)
+    elif count >= interaction_count:
+        active_goal["current_proficiency"] = total
     current_task["score"] = score
     current_task["interaction_count"] = count
     current_task["scoring_generation"] = int(result.get("scoring_generation", current_task.get("scoring_generation", 0)) or 0)
@@ -1170,7 +1187,7 @@ async def _emit_scoring_result(callback, current_task, task_id, turn_ids, result
         "type": "proficiency_update",
         "payload": {
             "delta": delta, "total": total, "task_id": task_id,
-            "task_score": score, "interaction_count": count,
+            "score": score, "task_score": score, "interaction_count": count,
             "message": reason, "reason": reason,
             "quality": result.get("quality"), "model_id": result.get("model_id"),
             "completion_blocker": result.get("completion_blocker"),
@@ -1223,6 +1240,9 @@ async def _handle_turn_with_accumulator(
     turn_message=None,
 ):
     """Persist a complete turn and score only closed 3-4 turn windows."""
+    generation = current_task.get("scoring_generation")
+    if type(generation) is not int or generation < 0 or not (user_content or "").strip() or not (ai_response or "").strip():
+        return None
     latest_user_message = turn_message if turn_message is not None else next(
         (message for message in reversed(callback.messages) if message.get("role") == "user"),
         {},
@@ -1248,7 +1268,6 @@ async def _handle_turn_with_accumulator(
     if redis is None:
         logger.error("[BATCH_EVAL] Redis unavailable; freezing score turn=%s", turn_id[:16])
         return None
-    generation = int(current_task.get("scoring_generation") or 0)
     key = _scoring_window_key(user_id, goal_id, task_id, generation)
     completed_result = None
     lock_key, owner = await _acquire_scoring_lock(redis, key)
@@ -1361,7 +1380,7 @@ async def _handle_turn_with_accumulator(
                 await callback._safe_send({
                     "type": "scoring_feedback",
                     "payload": {
-                        "task_id": task_id, "scoring_generation": generation,
+                        "task_id": task_id, "scoring_generation": generation, "evaluation_id": evaluation_id,
                         "interaction_count": (result or {}).get("interaction_count"),
                         "completion_blocker": (result or {}).get(
                             "completion_blocker", "evaluation_unavailable"),
@@ -1457,6 +1476,10 @@ async def _evaluate_scene_turn_progress(
     suppress proficiency updates or task progress writes.
     """
     phase_info = session_phases.get(callback.phase_key, {})
+    if phase_info.get("phase") == "magic_repetition" or getattr(callback, "mode", None) in (
+        "recall", "daily_qa", "tour", "magic_repetition", "quick_experience"
+    ) or getattr(callback, "is_daily_qa_mode", False) is True:
+        return None
     if turn_snapshot is not None:
         goal = callback.user_context.get("active_goal") or {}
         task = goal.get("current_task") or {}
@@ -1480,15 +1503,10 @@ async def _evaluate_scene_turn_progress(
             len(user_messages),
         )
         return None
-    if phase_info.get("phase") == "magic_repetition":
-        return None
-    if getattr(callback, "mode", None) in (
-        "recall", "daily_qa", "tour", "magic_repetition"
-    ) or getattr(callback, "is_daily_qa_mode", False) is True:
-        return None
-
     active_goal = (callback.user_context or {}).get("active_goal") or {}
     current = turn_snapshot["task"] if turn_snapshot is not None else active_goal.get("current_task") or {}
+    if type(current.get("scoring_generation")) is not int or current["scoring_generation"] < 0:
+        return None
     resolved_task_id = task_id or current.get("id") or 0
     scenario_title = (
         current.get("scenario_title")
@@ -1509,7 +1527,7 @@ async def _evaluate_scene_turn_progress(
         "target_language": active_goal.get("target_language", "English"),
         "score": current.get("score", 0),
         "interaction_count": current.get("interaction_count", 0),
-        "scoring_generation": current.get("scoring_generation", 0),
+        "scoring_generation": current["scoring_generation"],
         "keywords": current.get("keywords", []),
     }
     native_language = (
@@ -2673,35 +2691,35 @@ def _parse_daily_recall_text(text: str) -> dict:
         return {}
     if not isinstance(parsed, dict):
         return {}
+    sentences = _daily_recall_sentences(parsed.get("sentences"))
+    if not sentences:
+        return {}
+    return {"topic": str(parsed.get("topic") or "").strip(), "sentences": sentences}
+
+
+def _daily_recall_sentences(items) -> list:
     sentences = []
     seen = set()
-    for item in parsed.get("sentences") or []:
-        normalized = re.sub(r"\s+", " ", str(item or "")).strip()
-        if not normalized:
+    if not isinstance(items, list):
+        return sentences
+    for item in items:
+        if not isinstance(item, str):
             continue
-        # Trust punctuation rather than the model's JSON array boundaries: it
-        # occasionally returns one long paragraph as a single list item.
-        parts = re.split(
-            r"(?<=[。！？!?])\s*|(?<=\.)\s+(?=[A-ZÀ-ÖØ-Þ])",
-            normalized,
-        )
+        normalized = re.sub(r"\s+", " ", item).strip()
+        parts = re.sub(
+            r"""([。！？!?]+[」』”’）】〉》»"')]*|\.[」』”’）】〉》»"')]*(?=\s+[A-ZÀ-ÖØ-Þ]))\s*""",
+            r"\1\n", normalized,
+        ).splitlines()
         for part in parts:
             sentence = part.strip()
             key = sentence.casefold()
-            if not sentence or key in seen:
+            if not any(char.isalnum() for char in sentence) or key in seen:
                 continue
             seen.add(key)
             sentences.append(sentence)
             if len(sentences) >= _DAILY_RECALL_SENTENCE_COUNT:
-                break
-        if len(sentences) >= _DAILY_RECALL_SENTENCE_COUNT:
-            break
-    if not sentences:
-        return {}
-    return {
-        "topic": str(parsed.get("topic") or "").strip(),
-        "sentences": sentences[:_DAILY_RECALL_SENTENCE_COUNT],
-    }
+                return sentences
+    return sentences
 
 
 def _normalize_daily_recall_sentence(sentence: str) -> str:
@@ -2805,7 +2823,7 @@ async def _generate_daily_recall_material(
         return {}
     parsed = _parse_daily_recall_text(content)
     if len(parsed.get("sentences") or []) < _DAILY_RECALL_SENTENCE_COUNT:
-        logger.warning(f"[DAILY_RECALL] malformed/short generation: {str(content)[:200]}")
+        logger.warning("[DAILY_RECALL] malformed/short generation")
         return {}
     return parsed
 
@@ -2847,8 +2865,8 @@ async def handle_daily_recall(redis, user_context: dict, variant: int = 0) -> di
     date_str = _today_utc_str()
     variant = max(0, min(int(variant or 0), 20))
     cache_key = (
-        # v3 invalidates material cached before paragraph splitting/capping.
-        f"daily_recall:v3:{user_id}:{goal_id}:{_lang_cache_slug(target_language)}:"
+        # v3 could truncate the third sentence after splitting off a closing quote.
+        f"daily_recall:v4:{user_id}:{goal_id}:{_lang_cache_slug(target_language)}:"
         f"{date_str}:{variant}"
     )
 
@@ -2858,8 +2876,10 @@ async def handle_daily_recall(redis, user_context: dict, variant: int = 0) -> di
             data = json.loads(cached if isinstance(cached, str) else cached.decode("utf-8"))
         except Exception:
             data = None
-        if isinstance(data, dict) and data.get("sentences"):
-            return data
+        if isinstance(data, dict):
+            sentences = _daily_recall_sentences(data.get("sentences"))
+            if len(sentences) == _DAILY_RECALL_SENTENCE_COUNT:
+                return {**data, "sentences": sentences, "target_language": target_language}
 
     progress_context = _build_learning_progress_context(user_context)
     qa_text = await _get_cached_daily_question_text(
@@ -2886,6 +2906,7 @@ async def handle_daily_recall(redis, user_context: dict, variant: int = 0) -> di
         return {}
     payload = {
         **material,
+        "target_language": target_language,
         "recall_date": date_str,
         "variant": variant,
         "source": "generated",
@@ -3199,6 +3220,9 @@ class WebSocketCallback(OmniRealtimeCallback):
         # context must be included in the prompt so reconnects remain coherent.
         self.task_history_cutoff = 0
         self.current_turn_id = None
+        self.pending_scoring_input = None
+        self.scoring_inputs_by_response = {}
+        self.scoring_replies_waiting_for_asr = {}
         self.quota_reservations = {}
         self.pending_audio_reservation = None
         self.awaiting_audio_turn = False
@@ -3431,6 +3455,40 @@ class WebSocketCallback(OmniRealtimeCallback):
 
         asyncio.create_task(count_turn())
 
+    def _current_bound_scoring_task(self, identity):
+        goal = self.user_context.get("active_goal") or {}
+        task = goal.get("current_task") or {}
+        generation = task.get("scoring_generation")
+        if (not goal.get("id") or not task.get("id") or type(generation) is not int
+                or generation < 0 or identity != self.audio_evidence.identity()):
+            return None
+        return task
+
+    def _score_bound_dialogue(self, identity, student, tutor_reply):
+        task = self._current_bound_scoring_task(identity)
+        if task is None:
+            return
+        snapshot = {"identity": identity, "task": dict(task), "user": dict(student)}
+        asyncio.create_task(_evaluate_scene_turn_progress(
+            self, identity[1], identity[2], tutor_reply, turn_snapshot=snapshot,
+        ))
+
+    def _finish_bound_scoring_reply(self, rid, tutor_reply):
+        binding = self.scoring_inputs_by_response.pop(rid, None)
+        if not binding or not binding[1] or self._current_bound_scoring_task(binding[0]) is None:
+            return
+        identity, turn_id = binding
+        student = next((m for m in reversed(self.messages)
+                        if m.get("role") == "user" and m.get("turn_id") == turn_id), None)
+        if student is not None:
+            self._score_bound_dialogue(identity, student, tutor_reply)
+        else:
+            # With independent audio evidence disabled, the provider can finish
+            # speaking before it delivers the ASR event for this committed item.
+            waiting = self.scoring_replies_waiting_for_asr
+            waiting[turn_id] = (identity, tutor_reply)
+            asyncio.get_running_loop().call_later(30, waiting.pop, turn_id, None)
+
     def _clear_dashscope_items(self, reason: str = "task_switch"):
         """Delete all tracked server-side DashScope conversation.items.
 
@@ -3441,6 +3499,9 @@ class WebSocketCallback(OmniRealtimeCallback):
         """
         self.current_turn_teaching.invalidate()
         self.audio_evidence.invalidate()
+        self.pending_scoring_input = None
+        self.scoring_inputs_by_response.clear()
+        self.scoring_replies_waiting_for_asr.clear()
         if not self.conversation:
             self.item_ids = []
             return
@@ -3737,7 +3798,7 @@ class WebSocketCallback(OmniRealtimeCallback):
                 system_prompt = system_prompt + "\n\n" + extra_directive
                 logger.info(f"[BATCH_EVAL] Appending teaching directive to session prompt ({len(extra_directive)} chars)")
 
-            logger.info(f"Sending System Prompt ({self.role}) full:\n{system_prompt}")
+            logger.info("Sending session prompt role=%s", self.role)
             self.scene_base_prompt = system_prompt
             try:
                 self.conversation.update_session(
@@ -3833,8 +3894,15 @@ class WebSocketCallback(OmniRealtimeCallback):
                     return
                 if event_name == 'input_audio_buffer.committed':
                     self.audio_evidence.committed(str(response.get('item_id') or ''))
+                    if not self.audio_evidence.applies():
+                        self.pending_scoring_input = (self.audio_evidence.identity(), response.get('item_id'))
                 elif event_name == 'response.created':
                     self.audio_evidence.response_started(rid)
+                    if self.pending_scoring_input is not None and rid:
+                        self.scoring_inputs_by_response[rid] = self.pending_scoring_input
+                        self.pending_scoring_input = None
+                        if len(self.scoring_inputs_by_response) > 128:
+                            self.scoring_inputs_by_response.pop(next(iter(self.scoring_inputs_by_response)))
                 if event_name.startswith('response.') and (
                         self.audio_evidence.stale_response(rid)
                         or (self.audio_evidence.applies() and rid in self.ignored_response_ids)):
@@ -4639,10 +4707,11 @@ class WebSocketCallback(OmniRealtimeCallback):
                                 turn_id=msg.get("turn_id"),
                                 input_source=msg.get("input_source"), audio_evidence=msg.get("audio_evidence"),
                             ))
+                            waiting = self.scoring_replies_waiting_for_asr.pop(turn_id, None)
+                            if waiting:
+                                self._score_bound_dialogue(waiting[0], msg, waiting[1])
                 elif event_name in ['response.audio_transcript.done', 'response.text.done']:
-                    if not self.full_response_text:
-                        transcript = response.get('transcript') or response.get('text')
-                        if transcript: self.full_response_text = transcript
+                    self.full_response_text = response.get('transcript') or response.get('text') or self.full_response_text
                     clean_text = re.sub(r'```json.*?```', '', self.full_response_text, flags=re.DOTALL|re.IGNORECASE).strip()
                     clean_text = re.sub(r'\{"action":.*?\}', '', clean_text, flags=re.DOTALL|re.IGNORECASE).strip()
                     self.full_response_text = clean_text
@@ -4691,7 +4760,7 @@ class WebSocketCallback(OmniRealtimeCallback):
                         })
                         self._audio_gate_text_sent = True
                         await self._flush_audio_gate(self._audio_gate_response_id)
-                        logger.info(f"Sent complete AI message: {self.full_response_text[:50]}...")
+                        logger.info("Sent complete AI message response=%s", response_id)
 
                         audio_record = self.audio_evidence.responses.get(rid)
                         if audio_record and audio_record.get('expired'):
@@ -4712,16 +4781,15 @@ class WebSocketCallback(OmniRealtimeCallback):
                             is_audio_response = rid in self.audio_evidence.responses
                             if snapshot is not None or not is_audio_response:
                                 expression_feedback.schedule(self, session_phases, _get_redis_client(), WORKFLOW_SERVICE_URL)
-                            latest_user = next((m for m in reversed(self.messages) if m.get('role') == 'user'), {})
-                            # A failed/expired audio turn may have no user message;
-                            # never pair its retry reply with a preceding text turn.
-                            if snapshot is not None or (not is_audio_response and latest_user.get('input_source') != 'audio'):
+                            if not is_audio_response:
+                                self._finish_bound_scoring_reply(rid, self.full_response_text)
+                            if snapshot is not None:
                                 asyncio.create_task(_evaluate_scene_turn_progress(
                                     self,
                                     active_goal.get("id"),
                                     current_task.get("id"),
                                     self.full_response_text,
-                                    **({'turn_snapshot': snapshot} if snapshot is not None else {}),
+                                    turn_snapshot=snapshot,
                                 ))
 
                     # Note: Task scoring is handled by proficiency_scoring workflow after each user interaction
@@ -4938,7 +5006,7 @@ async def websocket_endpoint(websocket: WebSocket, token: str = Query(None), ses
             "task_id": current_task_id,
             "score": int(current_task.get("score") or 0),
             "interaction_count": int(current_task.get("interaction_count") or 0),
-            "scoring_generation": int(current_task.get("scoring_generation") or 0),
+            "scoring_generation": current_task.get("scoring_generation"),
             "restored_message_count": len(history_messages),
         }
         if mode not in ('recall', 'daily_qa', 'tour', 'magic_repetition'):
@@ -5480,11 +5548,13 @@ async def websocket_endpoint(websocket: WebSocket, token: str = Query(None), ses
                                     await callback.current_turn_teaching.transcribed(text_message)
                                 else:
                                     directive = expression_feedback.response_instructions(callback, session_phases)
+                                    callback.pending_scoring_input = (callback.audio_evidence.identity(), text_turn_id)
                                     if directive:
                                         conversation.create_response(instructions=directive)
                                     else:
                                         conversation.create_response()
                             except Exception as e:
+                                callback.pending_scoring_input = None
                                 logger.error(f"Error creating response for text: {e}")
                                 if callback.current_turn_teaching.applies():
                                     await callback.current_turn_teaching.fail(callback.current_turn_teaching.turn, "text_submission_failed", reconnect=True)

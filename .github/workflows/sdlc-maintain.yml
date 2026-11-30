@@ -33,8 +33,6 @@ jobs:
     env:
       GH_TOKEN: ${{ secrets.SDLC_BOT_TOKEN || github.token }}
       HEALTH_URL: ${{ inputs.health_url || vars.PRODUCTION_HEALTH_URL }}
-      ZEABUR_AGGREGATES_URL: ${{ secrets.ZEABUR_AGGREGATES_URL }}
-      ZEABUR_TOKEN: ${{ secrets.ZEABUR_TOKEN }}
     steps:
       - uses: actions/checkout@v4
       - name: Restore consecutive-window state
@@ -72,15 +70,13 @@ jobs:
       - name: Read daily structured aggregates
         id: aggregate
         if: (github.event_name == 'schedule' && github.event.schedule == '15 0 * * *' && vars.DAILY_AGGREGATES_ENABLED == 'true') || (github.event_name == 'workflow_dispatch' && inputs.cadence == 'daily')
+        env:
+          GUAJI_MONITOR_READ_TOKEN: ${{ secrets.GUAJI_MONITOR_READ_TOKEN }}
         run: |
           python3 scripts/sdlc-daily.py /tmp
-          echo "severity=$(python3 -c 'import json; print(json.load(open("/tmp/zeabur-aggregate-evaluation.json"))["severity"])')" >> "$GITHUB_OUTPUT"
       - name: Combine health and aggregate severity
         id: combined
         if: always() && steps.probe.outcome == 'success'
-        env:
-          HEALTH_SEVERITY: ${{ steps.probe.outputs.severity }}
-          AGGREGATE_SEVERITY: ${{ steps.aggregate.outputs.severity }}
         run: |
           python3 - <<'PY'
           import json, os
@@ -88,7 +84,7 @@ jobs:
           health = json.load(open("/tmp/evaluation.json"))
           values = [health]
           try:
-              values.append(json.load(open("/tmp/zeabur-aggregate-evaluation.json")))
+              values.append(json.load(open("/tmp/guaji-1-aggregate-evaluation.json")))
           except FileNotFoundError:
               pass
           severity = max((item["severity"] for item in values), key=rank.get)
@@ -127,14 +123,14 @@ jobs:
           import json, os
           from pathlib import Path
           combined_path = Path('/tmp/combined-evaluation.json')
-          evaluation_path = combined_path if combined_path.exists() else Path('/tmp/zeabur-aggregate-evaluation.json')
+          evaluation_path = combined_path if combined_path.exists() else Path('/tmp/guaji-1-aggregate-evaluation.json')
           evaluation = json.loads(evaluation_path.read_text())
           metrics_path = Path('/tmp/daily-metrics.json')
           metrics = json.loads(metrics_path.read_text()) if metrics_path.exists() else None
           report = {'evaluation': evaluation, 'metrics': metrics}
           Path('daily-trend.json').write_text(json.dumps(report, indent=2) + '\n')
           with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
-              summary.write('## Daily monitoring — user-service HTTP / container memory / successful backup\n\n')
+              summary.write('## guaji-1 daily monitoring — user-service HTTP / container memory / successful backup\n\n')
               summary.write('Previous complete UTC day; memory is sampled once per minute.\n\n')
               summary.write('```json\n' + json.dumps(report, indent=2) + '\n```\n')
           PY
@@ -146,7 +142,7 @@ jobs:
           path: |
             /tmp/evaluation.json
             /tmp/combined-evaluation.json
-            /tmp/zeabur-aggregate-evaluation.json
+            /tmp/guaji-1-aggregate-evaluation.json
             /tmp/daily-metrics.json
             daily-trend.json
           if-no-files-found: ignore

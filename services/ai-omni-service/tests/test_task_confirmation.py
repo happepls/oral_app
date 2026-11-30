@@ -171,7 +171,8 @@ async def test_existing_99_recovers_without_another_scoring_window(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_threshold_result_does_not_wait_for_legacy_readiness_redis(monkeypatch):
-    result = {"evaluation_status": "completed", "score": 9,
+    identity = dict(evaluation_id="threshold", task_id=42, scoring_generation=3)
+    result = {**identity, "evaluation_status": "completed", "score": 9,
               "readiness_intent": {"ready": True}, "ready_token": None}
     post = AsyncMock(return_value=SimpleNamespace(status_code=200, json=lambda: {"data": result}))
     class Client:
@@ -179,7 +180,7 @@ async def test_threshold_result_does_not_wait_for_legacy_readiness_redis(monkeyp
         async def __aenter__(self): return SimpleNamespace(post=post)
         async def __aexit__(self, *args): pass
     monkeypatch.setattr(omni.httpx, "AsyncClient", Client)
-    assert await omni._post_scoring_window({"evaluation_id": "threshold"}, "token") == result
+    assert await omni._post_scoring_window(identity, "token") == result
     post.assert_awaited_once()
 
 
@@ -308,7 +309,7 @@ def test_confirmed_switch_updates_authoritative_active_goal_task():
         "scenario_title": "Cafe",
         "score": 0,
         "interaction_count": 0,
-        "scoring_generation": 0,
+        "scoring_generation": None,
         "status": "pending",
     }
     assert context["current_task"] == next_task
