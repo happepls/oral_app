@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import subprocess
 
-from release_gates import host_files
+from release_gates import host_files, image_packages
 
 from zeabur_release import (
     DIGEST, GitHub, REPO, ReleaseError, SHA, plan_artifact_name, require,
@@ -14,21 +14,16 @@ from zeabur_release import (
 )
 
 
-IMAGES = {
-    'workflow-service': 'workflow-service',
-    'ai-omni-service': 'ai-omni-service',
-    'user-service': 'user-service',
-    'client-app': 'client',
-}
-
-
 def make_plan(gh, token, commit, phase):
     require(SHA.fullmatch(commit) and phase in ('backend', 'client'), 'invalid_candidate')
     gates = gh.gates(commit)
     require(gates, 'master_candidate_or_checks_not_ready')
     images = {}
-    for service, package in IMAGES.items():
-        digest = resolve_image(package, commit, token)
+    for service, package in image_packages(phase).items():
+        if service == 'client-app':
+            digest = resolve_image(package, commit, token, reference=f'guaji-{commit}')
+        else:
+            digest = resolve_image(package, commit, token)
         require(DIGEST.fullmatch(digest), 'invalid_registry_digest')
         images[service] = f'ghcr.io/{REPO}/{package}@{digest}'
     return {'commit': commit, 'phase': phase, 'gates': gates, 'images': images,

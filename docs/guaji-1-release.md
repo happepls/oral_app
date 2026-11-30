@@ -2,7 +2,7 @@
 
 ## 生产发布
 
-在 GitHub Actions 的 `guaji-1 production release` 中，从 `master` 选择 `backend`。默认 dry run 会列出该提交的工作流结果与四份 GHCR 镜像摘要。执行实际发布时取消 dry run，由 production 环境的审核人核对摘要并批准。受保护环境需要 `GUAJI_SSH_HOST`、`GUAJI_SSH_USER`、专用 `GUAJI_SSH_KEY` 和通过可信渠道核对的 `GUAJI_SSH_KNOWN_HOSTS`。主机名要与 known_hosts 条目匹配。前端构建从仓库变量 `GUAJI_GOOGLE_CLIENT_ID` 读取公开 OAuth 客户端 ID。
+在 GitHub Actions 的 `guaji-1 production release` 中，从 `master` 选择 `backend`。默认 dry run 会列出该提交的工作流结果与三份后端 GHCR 镜像摘要。执行实际发布时取消 dry run，由 production 环境的审核人核对摘要并批准。受保护环境需要 `GUAJI_SSH_HOST`、`GUAJI_SSH_USER`、专用 `GUAJI_SSH_KEY` 和通过可信渠道核对的 `GUAJI_SSH_KNOWN_HOSTS`。主机名要与 known_hosts 条目匹配。后端部署成功后，同一工作流构建专供生产的客户端镜像并发布 `guaji-<完整提交 SHA>` 标签。客户端阶段只接受由该标签解析出的摘要。构建从仓库变量 `GUAJI_GOOGLE_CLIENT_ID` 读取公开 OAuth 客户端 ID。
 
 主机使用 SSH 用户的 `~/oral-app-migration`，依次加载 `.env`、`source-settings.env`、`providers.env`、`stripe-live.env` 和 `notification-live.env`，合并 `compose.yaml`、`compose.app.yaml`、`compose.production.yaml`，启用 `ai` profile。发布程序将选中服务的摘要写回 `compose.app.yaml`，各服务使用宿主已有的配置和挂载。
 

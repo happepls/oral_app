@@ -172,12 +172,12 @@ jobs:
           type=sha,prefix=
 
     - name: Build and push client
+      # The production release builds master’s client after its scoring backends pass.
+      if: github.ref != 'refs/heads/master'
       uses: docker/build-push-action@v5
       with:
         context: ./client
         file: ./client/Dockerfile.prod
-        build-args: |
-          REACT_APP_GOOGLE_CLIENT_ID=${{ vars.GUAJI_GOOGLE_CLIENT_ID }}
         push: true
         tags: ${{ steps.meta-client.outputs.tags }}
         labels: ${{ steps.meta-client.outputs.labels }}

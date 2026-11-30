@@ -34,10 +34,11 @@ class PlanTests(unittest.TestCase):
     def test_commit_gates_and_compose_to_ghcr_names(self):
         self.assertEqual(COMMIT, self.plan['commit'])
         self.assertEqual(self.gh.gates.return_value, self.plan['gates'])
-        self.assertEqual({'user-service', 'workflow-service', 'ai-omni-service', 'client-app'},
+        self.assertEqual({'user-service', 'workflow-service', 'ai-omni-service'},
                          set(self.plan['images']))
-        self.assertEqual('ghcr.io/happepls/oral_app/client@' + DIGEST, self.plan['images']['client-app'])
-        self.resolve.assert_any_call('client', COMMIT, 'test')
+        client_plan = release.make_plan(self.gh, 'test', COMMIT, 'client')
+        self.assertEqual('ghcr.io/happepls/oral_app/client@' + DIGEST, client_plan['images']['client-app'])
+        self.resolve.assert_any_call('client', COMMIT, 'test', reference='guaji-' + COMMIT)
         self.verify()
         self.gh.get.assert_called_once_with('actions/runs/42/approvals')
 

@@ -8,15 +8,13 @@ import urllib.parse
 import urllib.request
 import zipfile
 
-from release_gates import GitHub, REPO, REQUIRED, ReleaseError, SHA, require
+from release_gates import GitHub, REPO, REQUIRED, ReleaseError, SHA, require, image_packages
 
 
 API = f'https://api.github.com/repos/{REPO}/'
 ZIP_LIMIT = 65536
 PLAN_LIMIT = 16384
 FILES = {'guaji_rollout.py', 'release_gates.py', 'guaji_approval.py'}
-PACKAGES = {'workflow-service': 'workflow-service', 'ai-omni-service': 'ai-omni-service',
-            'user-service': 'user-service', 'client-app': 'client'}
 
 
 class NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -106,8 +104,9 @@ def read_plan(archive, metadata, commit, phase):
     require(set(plan['gates']) == set(REQUIRED) and
             all(isinstance(pair, list) and len(pair) == 2 and all(type(n) is int and n > 0 for n in pair)
                 for pair in plan['gates'].values()), 'invalid_plan_gates')
-    require(set(plan['images']) == set(PACKAGES) and set(plan['host_files']) == FILES, 'invalid_plan_targets')
-    for service, package in PACKAGES.items():
+    packages = image_packages(phase)
+    require(set(plan['images']) == set(packages) and set(plan['host_files']) == FILES, 'invalid_plan_targets')
+    for service, package in packages.items():
         require(re.fullmatch(re.escape(f'ghcr.io/{REPO}/{package}@sha256:') + '[a-f0-9]{64}',
                              plan['images'][service]), 'invalid_plan_image')
     require(all(re.fullmatch('[a-f0-9]{64}', value) for value in plan['host_files'].values()),

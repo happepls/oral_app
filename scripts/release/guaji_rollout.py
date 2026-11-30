@@ -11,10 +11,9 @@ import sys
 import tempfile
 
 from guaji_approval import obtain_plan, check_active_attempt
-from release_gates import GitHub, ReleaseError, host_files
+from release_gates import BACKENDS, GitHub, ReleaseError, host_files, image_packages
 
 
-BACKENDS = ("workflow-service", "ai-omni-service", "user-service")
 CLIENT = "client-app"
 SERVICES = (*BACKENDS, CLIENT)
 IMAGE_ROOT = "ghcr.io/happepls/oral_app/"
@@ -26,7 +25,7 @@ COMPOSE = [*DOCKER, "compose",
 
 
 def validate(plan):
-    if not re.fullmatch("[0-9a-f]{40}", plan["commit"]) or set(plan["images"]) != set(SERVICES):
+    if not re.fullmatch("[0-9a-f]{40}", plan["commit"]) or set(plan["images"]) != set(image_packages(plan["phase"])):
         raise ValueError("invalid release identity or service set")
     for service, ref in plan["images"].items():
         image = "client" if service == CLIENT else service

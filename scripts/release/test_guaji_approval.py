@@ -30,7 +30,7 @@ class ApprovalTests(unittest.TestCase):
         self.jobs = [job, dict(job, name='deploy', run_attempt=2, status='in_progress', conclusion=None)]
         self.reviews = [{'state': 'approved', 'user': {'login': 'reviewer'}, 'environments': [{'name': 'production'}]}]
         self.plan = {'commit': self.commit, 'phase': 'backend', 'gates': {k: [1, 2] for k in approval.REQUIRED},
-                     'images': {s: f'ghcr.io/{approval.REPO}/{p}@sha256:' + 'a' * 64 for s, p in approval.PACKAGES.items()},
+                     'images': {s: f'ghcr.io/{approval.REPO}/{p}@sha256:' + 'a' * 64 for s, p in approval.image_packages('backend').items()},
                      'host_files': {name: 'e' * 64 for name in approval.FILES}}
         self.gh = Mock()
         self.gh.get.side_effect = self.get
@@ -122,7 +122,7 @@ class ApprovalTests(unittest.TestCase):
                 self.archive()
                 with self.assertRaises(approval.ReleaseError):
                     self.obtain()
-        self.plan['images']['client-app'] = self.plan['images']['user-service']
+        self.plan['images']['workflow-service'] = self.plan['images']['user-service']
         self.archive()
         with self.assertRaisesRegex(approval.ReleaseError, 'invalid_plan_image'):
             self.obtain()

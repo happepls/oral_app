@@ -11,6 +11,14 @@ import urllib.request
 REPO = 'happepls/oral_app'
 REQUIRED = ('ci.yml', 'docker.yml', 'security.yml', 'sdlc-checks.yml')
 SHA = re.compile(r'^[0-9a-f]{40}$')
+BACKENDS = ("workflow-service", "ai-omni-service", "user-service")
+
+
+def image_packages(phase):
+    result = {service: service for service in BACKENDS}
+    if phase == "client":
+        result["client-app"] = "client"
+    return result
 
 
 def host_files():

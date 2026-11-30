@@ -69,7 +69,7 @@ def image_ref(name, digest):
     return 'ghcr.io/' + REPO + '/' + name + '@' + digest
 
 
-def resolve_image(name, commit, github_token):
+def resolve_image(name, commit, github_token, reference=None):
     repository = REPO + '/' + name
     credentials = base64.b64encode((os.environ.get('GITHUB_ACTOR', 'release') + ':' + github_token).encode()).decode()
     query = urllib.parse.urlencode({'service': 'ghcr.io', 'scope': 'repository:' + repository + ':pull'})
@@ -81,7 +81,7 @@ def resolve_image(name, commit, github_token):
                           headers={'Accept': 'application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json'})
         return json.loads(body), 'sha256:' + sha(body)
 
-    index, digest = manifest(commit[:7])
+    index, digest = manifest(reference or commit[:7])
     runtime = index
     if 'manifests' in index:
         linux = [m for m in index['manifests'] if m.get('platform', {}).get('os') == 'linux'

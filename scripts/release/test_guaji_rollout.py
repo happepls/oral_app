@@ -22,7 +22,7 @@ class GuajiRolloutTests(unittest.TestCase):
             f"  {s}:\n    image: old/{s}:pinned\n    mem_limit: 128m\n" for s in host.SERVICES)
         self.app.write_text(self.original)
         self.refs = {s: host.IMAGE_ROOT + ("client" if s == host.CLIENT else s)
-                     + "@sha256:" + "a" * 64 for s in host.SERVICES}
+                     + "@sha256:" + "a" * 64 for s in host.BACKENDS}
         self.plan = {"commit": "b" * 40, "phase": "backend", "images": self.refs, "gates": {"ci.yml": [11, 1]}}
         self.up = []
         self.started = {s: f"old/{s}:pinned" for s in host.SERVICES}
@@ -71,6 +71,7 @@ class GuajiRolloutTests(unittest.TestCase):
 
     def test_client_blocked_until_running_backends_match_approved_digests(self):
         self.plan["phase"] = "client"
+        self.refs[host.CLIENT] = host.IMAGE_ROOT + "client@sha256:" + "a" * 64
         with self.assertRaisesRegex(RuntimeError, "running backend"):
             self.invoke()
         self.assertFalse(self.up)
