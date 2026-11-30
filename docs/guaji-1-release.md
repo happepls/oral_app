@@ -26,7 +26,7 @@ sudo systemctl start guaji-daily-backup.service
 
 每天北京时间 03:15 生成带日期和时分秒的加密目录。服务完成文件校验并原子发布后，在生产应用数据库写入 `monitor_backup_success.completed_at`。超过 26 小时会触发每日监控告警。
 
-Mac 已登录用户的 LaunchAgent 每天本地时间 06:25 执行 `~/Library/Application Support/Guaji/pull-backups.py`。把仓库中的同名脚本安装至该路径。脚本兼容旧月档和新日档，验证 SHA-256 后才发布本地副本。可手动运行以下命令，从 Mac 加密副本经 SSH 流式恢复到禁止联网的一次性容器。
+Mac 已登录用户的 LaunchAgent 每天本地时间 06:25 执行 `~/Library/Application Support/Guaji/pull-backups.py`。把仓库中的同名脚本安装至该路径。Mac 将日档和旧月档按归档名中的北京时间一起排序，只拉取缺少的最新副本。最近三份全部通过 SHA-256 校验后，才清理更早的本机归档。可用归档不足三份时全部保留。断网、拉取或校验失败时，原有副本保留到下次成功运行。可手动运行以下命令，从 Mac 加密副本经 SSH 流式恢复到禁止联网的一次性容器。
 
 ```bash
 python3 "$HOME/Library/Application Support/Guaji/pull-backups.py"
