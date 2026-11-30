@@ -11,8 +11,8 @@ Codex proposes and implements; Git hooks and GitHub Actions provide deterministi
 The committed default in `bands.yaml` is `mode: shadow`. SDLC checks report failures in PRs, but branch protection must not make them required until a synthetic six-stage loop and at least one production observation window pass with no false blocker, no sensitive data persistence, and all existing checks green.
 
 Required autonomous-loop secrets are `OPENAI_API_KEY` and fine-grained `SDLC_BOT_TOKEN`.
-Daily observation uses Secrets `ZEABUR_AGGREGATES_URL` and `ZEABUR_TOKEN` (a dedicated
-endpoint read token, not a Zeabur management API token). Repository variables are
+Daily observation calls the guaji-1 HTTPS endpoint with the dedicated read-only
+GitHub secret `GUAJI_MONITOR_READ_TOKEN`. Repository variables are
 `PRODUCTION_HEALTH_URL` and `DAILY_AGGREGATES_ENABLED`. Missing credentials or
 sources fail the dependent observation; they never produce a pass.
 
@@ -87,7 +87,7 @@ After shadow acceptance, a repository administrator applies branch protection to
 
 GitHub does not version branch-protection settings in the repository. Record the settings screenshot/API response and approval in `release.md`; do not claim they are active merely because workflow files exist.
 
-After the application PR is merged and Zeabur reports the exact deployed commit, create a follow-up branch and run `python3 scripts/sdlc.py complete-release --deployed-version <40-char-commit> --evidence 'github-pr:<review-url>:reviewer=<login>;zeabur-deployment:<deployment-url>'`. Commit `release.md` plus the updated `maintenance.md` parent with the returned trailer token and open a human-reviewed PR. After at least one accepted observation cycle, run `complete-maintenance` with the same deployed SHA and `--evidence observation:<workflow-run-url>`. These commands validate evidence shape and refuse skipped stages; they do not deploy or merge. The next loop cannot replace root artifacts until both follow-up transitions are merged and history validation passes.
+After the application PR is merged and the approved guaji-1 workflow verifies the exact deployed commit, create a follow-up branch and run `python3 scripts/sdlc.py complete-release --deployed-version <40-char-commit> --evidence 'github-pr:<review-url>:reviewer=<login>;guaji-1-deployment:<workflow-run-url>'`. Commit `release.md` plus the updated `maintenance.md` parent with the returned trailer token and open a human-reviewed PR. After at least one accepted observation cycle, run `complete-maintenance` with the same deployed SHA and `--evidence observation:<workflow-run-url>`. These commands validate evidence shape and refuse skipped stages; they do not deploy or merge. The next loop cannot replace root artifacts until both follow-up transitions are merged and history validation passes.
 
 ## Production observations
 
@@ -100,7 +100,7 @@ cannot accidentally invoke aggregation.
 
 `GET /api/users/monitoring/daily` uses a separate Bearer token and returns only
 numeric/boolean data. It covers user-service completed API responses, sampled
-container memory peak, and the latest successful COS backup, with explicit UTC
+container memory peak, and the latest verified and published guaji-1 backup, with explicit UTC
 daily windows and freshness/coverage checks. It does not cover gateway failures,
 WebSockets, CPU or other services. See [daily monitoring operations](daily-monitoring.md)
 for source definitions, installation, credentials and acceptance. The daily
@@ -113,10 +113,8 @@ Diagnostic Issues use `SDLC_BOT_TOKEN` when provided, otherwise the workflow's
 another Actions workflow automatically. Control-band breaches fail the run even
 when Issue creation succeeds. No external notification service is required.
 
-The current external probe is `https://guajiguaji.top/api/users/health`. Zeabur's
-service readiness check is separate: it defaults to TCP and can use a custom
-HTTP path returning 2xx. For user-service itself that path is `/api/health`,
-without the gateway's `/users` prefix. See [Zeabur health checks](https://zeabur.com/docs/zh-CN/operations/monitoring/health-checks).
+The public probe calls `https://guajiguaji.top/api/users/health`. Inside the
+guaji-1 Compose network, the user-service health path is `/api/health`.
 
 For a release, associate relevant business probes with the deployed SHA and observation window. For realtime work, use a synthetic account to run voice input, AI audio playback, reconnect and stale-event rejection. For scoring work, check saved progress after refresh and absence of points for an invalid or stale window. For payment work, use the approved test path to verify stable entitlements across retried or out-of-order webhook events. Store aggregate outcomes and rollback decisions with the release evidence.
 

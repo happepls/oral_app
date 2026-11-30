@@ -386,8 +386,8 @@ def revise_artifact(filename: str, *, updates: dict[str, object] | None = None, 
 def complete_release(evidence: str, deployed_version: str) -> int:
     if not DEPLOYED_SHA.fullmatch(deployed_version):
         raise GateError("deployed version must be a full Git commit SHA")
-    if not re.fullmatch(r"github-pr:https://[^;\s]+:reviewer=[A-Za-z0-9-]+;zeabur-deployment:https://[^\s]+", evidence):
-        raise GateError("release evidence must identify PR reviewer and Zeabur deployment")
+    if not re.fullmatch(r"github-pr:https://[^;\s]+:reviewer=[A-Za-z0-9-]+;(?:guaji-1|zeabur)-deployment:https://[^\s]+", evidence):
+        raise GateError("release evidence must identify PR reviewer and production deployment")
     meta, body = parse_frontmatter(ROOT / "release.md")
     if meta.get("status") != "ready":
         raise GateError("release.md must be ready before release completion")

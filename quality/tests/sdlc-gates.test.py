@@ -167,7 +167,7 @@ class DeploymentEvidenceTests(unittest.TestCase):
     def complete_release(self):
         return self.run_cli(
             "complete-release", "--deployed-version", self.deployed_sha, "--evidence",
-            "github-pr:https://fixture.invalid/pull/1:reviewer=fixture;zeabur-deployment:https://fixture.invalid/deploy/1",
+            "github-pr:https://fixture.invalid/pull/1:reviewer=fixture;guaji-1-deployment:https://fixture.invalid/deploy/1",
         )
 
     def test_completion_receipts_can_follow_existing_evidence_headings_with_prose(self):

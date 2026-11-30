@@ -1,0 +1,36 @@
+# guaji-1 发布与每日备份
+
+## 生产发布
+
+在 GitHub Actions 的 `guaji-1 production release` 中，从 `master` 选择 `backend`。默认 dry run 会列出该提交的工作流结果与四份 GHCR 镜像摘要。执行实际发布时取消 dry run，由 production 环境的审核人核对摘要并批准。受保护环境需要 `GUAJI_SSH_HOST`、`GUAJI_SSH_USER`、专用 `GUAJI_SSH_KEY` 和通过可信渠道核对的 `GUAJI_SSH_KNOWN_HOSTS`。主机名要与 known_hosts 条目匹配。前端构建从仓库变量 `GUAJI_GOOGLE_CLIENT_ID` 读取公开 OAuth 客户端 ID。
+
+主机使用 SSH 用户的 `~/oral-app-migration`，依次加载 `.env`、`source-settings.env`、`providers.env`、`stripe-live.env` 和 `notification-live.env`，合并 `compose.yaml`、`compose.app.yaml`、`compose.production.yaml`，启用 `ai` profile。发布程序将选中服务的摘要写回 `compose.app.yaml`，各服务使用宿主已有的配置和挂载。
+
+后端阶段依次检查 workflow-service、ai-omni-service、user-service 的实际镜像与健康状态。用合成账号完成一次三轮评分，核对数据库增量、REST 恢复和页面进度后，再对同一提交运行并批准 `client` 阶段。该阶段会重查三个运行中的后端。最后用移动端完成一次 Recall 试听、跟读与评分反馈验收。
+
+每次运行在主机的 `release-history/` 保存改动前的镜像引用与容器镜像 ID，工作流日志也记录这些值。服务启动或健康探针失败时，程序恢复原 Compose 并重启此次已尝试更新的服务。需要人工回退时，核对相应 receipt 与本机保留的镜像 ID，将受影响服务的 image 恢复为该引用，使用上述 Compose 参数执行 `up -d --no-deps --no-build --pull never --wait <service>` 并复验业务。
+
+## 每日备份和恢复
+
+`scripts/guaji-backup/` 是主机备份与 Mac 拉取脚本的版本来源。在主机将 `daily-backup.sh` 安装到 `/home/ubuntu/guaji-operations/`（0700），沿用该目录已有的 age 公钥。将同目录两个 systemd 单元安装到 `/etc/systemd/system/`。
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now guaji-daily-backup.timer
+sudo systemctl disable --now guaji-monthly-backup.timer
+systemctl list-timers guaji-daily-backup.timer
+sudo systemctl start guaji-daily-backup.service
+```
+
+每天北京时间 03:15 生成带日期和时分秒的加密目录。服务完成文件校验并原子发布后，在生产应用数据库写入 `monitor_backup_success.completed_at`。超过 26 小时会触发每日监控告警。
+
+Mac 已登录用户的 LaunchAgent 每天本地时间 06:25 执行 `~/Library/Application Support/Guaji/pull-backups.py`。把仓库中的同名脚本安装至该路径。脚本兼容旧月档和新日档，验证 SHA-256 后才发布本地副本。可手动运行以下命令，从 Mac 加密副本经 SSH 流式恢复到禁止联网的一次性容器。
+
+```bash
+python3 "$HOME/Library/Application Support/Guaji/pull-backups.py"
+python3 scripts/guaji-backup/restore-drill.py
+```
+
+2026-11-30 实际演练使用 `daily-20261130T170920+0800`。PG 应用库恢复了 25 张表、89 个用户和 3,711 条任务，MongoDB 历史库恢复了 220 条会话和 4 个索引。生产完成记录为北京时间 17:09:37。
+
+手动触发候选分支的 daily 工作流，读取了 2026-11-29 完整 UTC 日的 1,436 个采样分钟、592 次请求、0 次 5xx。归档记录距聚合生成时间 232 秒，结果为 `observe`。使用该工件在本地把备份年龄调为 27 小时，触发 `diagnose / backup_stale`。[Actions 运行与脱敏工件](https://github.com/happepls/oral_app/actions/runs/46388484699) · [每日监控](daily-monitoring.md)

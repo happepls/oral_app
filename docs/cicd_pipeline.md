@@ -46,10 +46,9 @@ The CI/CD pipeline consists of the following GitHub Actions workflows:
 - Runs integration tests against staging
 
 #### Production Deployment (.github/workflows/deploy.yml)
-- Runs on every tag creation (v*.*.*)
-- Deploys to production environment
-- Performs health checks after deployment
-- Sends notifications to Slack
+- Dispatch on `master` to resolve the approved GHCR digests for guaji-1. The default is a dry run.
+- Release the scoring backends, verify a scoring window, then dispatch the client phase. Both live phases use the protected production environment.
+- See [guaji-1 release, backup and recovery](guaji-1-release.md) for configuration and rollback.
 
 #### Security Scanning (.github/workflows/security.yml)
 - Runs on every push to `main` and `develop` branches
