@@ -1,5 +1,7 @@
 """Shared GitHub release gates and bounded HTTP requests."""
 import json
+import hashlib
+from pathlib import Path
 import re
 import time
 import urllib.error
@@ -9,6 +11,12 @@ import urllib.request
 REPO = 'happepls/oral_app'
 REQUIRED = ('ci.yml', 'docker.yml', 'security.yml', 'sdlc-checks.yml')
 SHA = re.compile(r'^[0-9a-f]{40}$')
+
+
+def host_files():
+    directory = Path(__file__).resolve().parent
+    return {name: hashlib.sha256((directory / name).read_bytes()).hexdigest()
+            for name in ("guaji_rollout.py", "release_gates.py", "guaji_approval.py")}
 
 
 class ReleaseError(RuntimeError):

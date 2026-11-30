@@ -1,5 +1,4 @@
 """Apply a reviewed digest plan on guaji-1 using its existing production Compose files."""
-import argparse
 import base64
 import fcntl
 import json
@@ -11,7 +10,8 @@ import subprocess
 import sys
 import tempfile
 
-from release_gates import GitHub
+from guaji_approval import obtain_plan
+from release_gates import GitHub, ReleaseError, host_files
 
 
 BACKENDS = ("workflow-service", "ai-omni-service", "user-service")
@@ -166,25 +166,31 @@ def rollout(plan, phase, actor, token):
 
 
 def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("plan", type=Path)
-    parser.add_argument("phase", choices=("backend", "client"))
-    parser.add_argument("actor")
-    args = parser.parse_args()
-    plan = json.loads(args.plan.read_text())
-    token = sys.stdin.readline().strip()
-    if not token:
-        raise ValueError("missing ephemeral registry credential")
+    command = re.fullmatch(r"guaji-release ([1-9][0-9]{0,17}) ([1-9][0-9]{0,6}) (release-plan-[1-9][0-9]{0,6}) (backend|client)",
+                           os.environ.get("SSH_ORIGINAL_COMMAND", ""))
+    if not command:
+        raise SystemExit("only the approved guaji-release command is permitted")
+    run_id, attempt, artifact, phase = command.groups()
+    token = sys.stdin.buffer.readline(1025).strip()
+    if not token or len(token) > 1024:
+        raise SystemExit("ephemeral release credential required")
+    token = token.decode("ascii")
     os.umask(0o077)
     os.chdir(Path.home() / "oral-app-migration")
     def interrupt(signum, frame):
         raise InterruptedError("release interrupted")
     signal.signal(signal.SIGHUP, interrupt)
     signal.signal(signal.SIGTERM, interrupt)
+    plan, actor = obtain_plan(token, run_id, attempt, artifact, phase)
+    if plan.get("host_files") != host_files():
+        raise SystemExit("install the reviewed host release scripts before deploying")
     with open(".release.lock", "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        rollout(plan, args.phase, args.actor, token)
+        rollout(plan, phase, actor, token)
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except ReleaseError as error:
+        raise SystemExit(str(error)) from None

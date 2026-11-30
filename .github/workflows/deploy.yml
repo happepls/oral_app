@@ -98,6 +98,7 @@ jobs:
           GUAJI_SSH_USER: ${{ secrets.GUAJI_SSH_USER }}
           GUAJI_SSH_KEY: ${{ secrets.GUAJI_SSH_KEY }}
           GUAJI_SSH_KNOWN_HOSTS: ${{ secrets.GUAJI_SSH_KNOWN_HOSTS }}
+          ARTIFACT: ${{ needs.plan.outputs.artifact }}
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
@@ -105,23 +106,15 @@ jobs:
           [[ "$GUAJI_SSH_HOST" =~ ^[a-zA-Z0-9][a-zA-Z0-9.-]*$ ]]
           [[ "$GUAJI_SSH_USER" =~ ^[a-zA-Z_][a-zA-Z0-9_-]*$ ]]
           credentials=$(mktemp -d)
+          trap 'rm -f "$credentials/key" "$credentials/known_hosts"; rmdir "$credentials"' EXIT
           printf '%s\n' "$GUAJI_SSH_KEY" > "$credentials/key"
           printf '%s\n' "$GUAJI_SSH_KNOWN_HOSTS" > "$credentials/known_hosts"
           options=(-i "$credentials/key" -o IdentitiesOnly=yes -o BatchMode=yes
                    -o StrictHostKeyChecking=yes -o "UserKnownHostsFile=$credentials/known_hosts"
                    -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=15)
           target="$GUAJI_SSH_USER@$GUAJI_SSH_HOST"
-          remote=$(ssh "${options[@]}" "$target" 'mktemp -d /tmp/guaji-release.XXXXXXXXXX')
-          [[ "$remote" =~ ^/tmp/guaji-release\.[a-zA-Z0-9]{10}$ ]]
-          cleanup() {
-            ssh "${options[@]}" "$target" "rm -f '$remote/guaji_rollout.py' '$remote/release_gates.py' '$remote/release-plan.json' && rmdir '$remote'" || true
-            rm -f "$credentials/key" "$credentials/known_hosts"
-            rmdir "$credentials"
-          }
-          trap cleanup EXIT
-          scp "${options[@]}" scripts/release/{guaji_rollout,release_gates}.py release-plan.json "$target:$remote/"
-          printf -v command 'python3 -B %q %q %q %q' "$remote/guaji_rollout.py" "$remote/release-plan.json" "$PHASE" "$GITHUB_ACTOR"
-          printf '%s\n' "$GH_TOKEN" | ssh "${options[@]}" "$target" "$command" | tee guaji-1-release.log
+          printf '%s\n' "$GH_TOKEN" | ssh -T "${options[@]}" "$target" \
+            "guaji-release $GITHUB_RUN_ID $GITHUB_RUN_ATTEMPT $ARTIFACT $PHASE" | tee guaji-1-release.log
       - name: Preserve host deployment evidence
         if: always()
         uses: actions/upload-artifact@v4

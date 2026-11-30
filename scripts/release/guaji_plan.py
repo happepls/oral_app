@@ -6,6 +6,8 @@ from pathlib import Path
 import re
 import subprocess
 
+from release_gates import host_files
+
 from zeabur_release import (
     DIGEST, GitHub, REPO, ReleaseError, SHA, plan_artifact_name, require,
     resolve_image, sha,
@@ -29,7 +31,8 @@ def make_plan(gh, token, commit, phase):
         digest = resolve_image(package, commit, token)
         require(DIGEST.fullmatch(digest), 'invalid_registry_digest')
         images[service] = f'ghcr.io/{REPO}/{package}@{digest}'
-    return {'commit': commit, 'phase': phase, 'gates': gates, 'images': images}
+    return {'commit': commit, 'phase': phase, 'gates': gates, 'images': images,
+            'host_files': host_files()}
 
 
 def verify(gh, token, commit, phase, raw, expected_hash, run_id):

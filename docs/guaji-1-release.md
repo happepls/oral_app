@@ -6,6 +6,8 @@
 
 主机使用 SSH 用户的 `~/oral-app-migration`，依次加载 `.env`、`source-settings.env`、`providers.env`、`stripe-live.env` 和 `notification-live.env`，合并 `compose.yaml`、`compose.app.yaml`、`compose.production.yaml`，启用 `ai` profile。发布程序将选中服务的摘要写回 `compose.app.yaml`，各服务使用宿主已有的配置和挂载。
 
+Actions 专用公钥在 SSH 用户的 `authorized_keys` 中带有 `restrict,command="/usr/bin/python3 -EsB /usr/local/lib/guaji-release/guaji_rollout.py"`。运维管理员通过已有管理连接将仓库的 `guaji_rollout.py`、`guaji_approval.py`、`release_gates.py` 安装到此目录，目录和文件由 root 拥有。修改这三个脚本后，发布前须从评审通过的版本同步。主机只接受包含运行 ID、尝试次数、工件名和阶段的发布命令，自行从 GitHub 验证审批并取回清单，核对已安装脚本的 SHA-256。更换密钥时应生成新专用密钥，验证强制命令限制后替换环境 Secret 并移除旧公钥。
+
 后端阶段依次检查 workflow-service、ai-omni-service、user-service 的实际镜像与健康状态。用合成账号完成一次三轮评分，核对数据库增量、REST 恢复和页面进度后，再对同一提交运行并批准 `client` 阶段。该阶段会重查三个运行中的后端。最后用移动端完成一次 Recall 试听、跟读与评分反馈验收。
 
 每次运行在主机的 `release-history/` 保存改动前的镜像引用与容器镜像 ID，工作流日志也记录这些值。服务启动或健康探针失败时，程序恢复原 Compose 并重启此次已尝试更新的服务。需要人工回退时，核对相应 receipt 与本机保留的镜像 ID，将受影响服务的 image 恢复为该引用，使用上述 Compose 参数执行 `up -d --no-deps --no-build --pull never --wait <service>` 并复验业务。
