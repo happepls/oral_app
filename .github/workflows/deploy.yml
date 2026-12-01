@@ -1,11 +1,15 @@
 name: guaji-1 production release
-run-name: guaji-1 ${{ inputs.phase || 'release tests' }} ${{ inputs.dry_run && '(dry run)' || '' }}
+run-name: guaji-1 ${{ (inputs.expected_sha && inputs.expected_sha != github.sha && 'stale dispatch') || inputs.phase || github.event.workflow_run.name || 'release tests' }} ${{ inputs.dry_run && '(dry run)' || '' }}
 
 on:
+  workflow_run:
+    workflows: [CI Pipeline, Docker Build and Push, Security Scan, SDLC Governance]
+    types: [completed]
+    branches: [master]
   workflow_dispatch:
     inputs:
       phase:
-        description: Release scoring backends first, then the client after backend verification
+        description: Release backend services or the client after backend verification
         type: choice
         required: true
         options: [backend, client]
@@ -13,6 +17,10 @@ on:
         description: Resolve exact images and show the plan only
         type: boolean
         default: true
+      expected_sha:
+        description: Commit for the automatic release sequence (leave empty for one manual phase)
+        type: string
+        required: false
   pull_request:
     branches: [master]
     paths:
@@ -23,7 +31,31 @@ permissions:
   contents: read
 
 jobs:
+  queue-backend:
+    if: >-
+      github.event_name == 'workflow_run' && github.repository == 'happepls/oral_app' &&
+      github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'master' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.conclusion == 'success'
+    concurrency:
+      group: guaji-queue-backend-${{ github.event.workflow_run.head_sha }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Queue backend release after all four push checks pass
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/release/guaji_queue.py backend
+
   release-tests:
+    if: github.event_name != 'workflow_run'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -54,6 +86,7 @@ jobs:
         id: plan
         env:
           PHASE: ${{ inputs.phase }}
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/release/guaji_plan.py create --phase "$PHASE"
       - uses: actions/upload-artifact@v4
@@ -87,6 +120,7 @@ jobs:
       - name: Recheck approval, master, workflow attempts and artifact digests
         env:
           PHASE: ${{ inputs.phase }}
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
           PLAN_HASH: ${{ needs.plan.outputs.plan_hash }}
           GH_TOKEN: ${{ github.token }}
         run: python3 scripts/release/guaji_plan.py verify --phase "$PHASE"
@@ -114,7 +148,7 @@ jobs:
                    -o GlobalKnownHostsFile=/dev/null -o ConnectTimeout=15)
           target="$GUAJI_SSH_USER@$GUAJI_SSH_HOST"
           printf '%s\n' "$GH_TOKEN" | ssh -T "${options[@]}" "$target" \
-            "guaji-release $GITHUB_RUN_ID $GITHUB_RUN_ATTEMPT $ARTIFACT $PHASE" | tee guaji-1-release.log
+            "guaji-app-release $GITHUB_RUN_ID $GITHUB_RUN_ATTEMPT $ARTIFACT $PHASE" | tee guaji-1-release.log
       - name: Preserve host deployment evidence
         if: always()
         uses: actions/upload-artifact@v4
@@ -149,7 +183,28 @@ jobs:
           file: ./client/Dockerfile.prod
           platforms: linux/amd64
           build-args: |
+            NGINX_CONFIG=client.nginx.conf
             REACT_APP_GOOGLE_CLIENT_ID=${{ vars.GUAJI_GOOGLE_CLIENT_ID }}
           tags: ghcr.io/${{ github.repository }}/client:guaji-${{ github.sha }}
           labels: org.opencontainers.image.revision=${{ github.sha }}
           push: true
+
+  queue-client:
+    needs: build-production-client
+    if: github.event_name == 'workflow_dispatch' && inputs.phase == 'backend' && !inputs.dry_run && inputs.expected_sha == github.sha
+    concurrency:
+      group: guaji-queue-client-${{ github.sha }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Queue client release for the verified backend commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/release/guaji_queue.py client

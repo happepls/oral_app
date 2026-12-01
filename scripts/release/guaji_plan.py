@@ -20,7 +20,7 @@ def make_plan(gh, token, commit, phase):
     require(gates, 'master_candidate_or_checks_not_ready')
     images = {}
     for service, package in image_packages(phase).items():
-        if service == 'client-app':
+        if service in ('api-gateway', 'client-app'):
             digest = resolve_image(package, commit, token, reference=f'guaji-{commit}')
         else:
             digest = resolve_image(package, commit, token)
@@ -50,6 +50,8 @@ def main():
             os.environ.get('GITHUB_REF') == 'refs/heads/master' and
             os.environ.get('GITHUB_EVENT_NAME') == 'workflow_dispatch', 'invalid_workflow_context')
     commit = os.environ['GITHUB_SHA']
+    expected = os.environ.get('EXPECTED_SHA')
+    require(not expected or expected == commit, 'master_advanced_before_dispatch')
     require(subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip() == commit,
             'checkout_does_not_match_candidate')
     token = os.environ['GH_TOKEN']

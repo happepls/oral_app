@@ -5,9 +5,8 @@ RUN mkdir -p /var/cache/nginx/client_temp /var/cache/nginx/proxy_temp /var/cache
     chown -R nginx:nginx /var/cache/nginx /var/log/nginx /etc/nginx/conf.d /usr/share/nginx/html /var/run && \
     chmod -R 755 /var/cache/nginx /var/run
 
-# The published image targets Zeabur, whose private DNS requires the CoreDNS
-# resolver and fully-qualified `.zeabur.internal` service names. Local and
-# self-hosted Compose explicitly bind-mount nginx.conf over this file.
+# guaji-1 builds select nginx.conf for Docker's private DNS.
+# The default targets Zeabur's CoreDNS and fully qualified service names.
 ARG NGINX_CONFIG=nginx.zeabur.conf
 COPY ${NGINX_CONFIG} /etc/nginx/nginx.conf
 

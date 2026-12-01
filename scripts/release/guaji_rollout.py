@@ -3,7 +3,7 @@ import base64
 import fcntl
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import signal
 import subprocess
@@ -18,6 +18,8 @@ CLIENT = "client-app"
 SERVICES = (*BACKENDS, CLIENT)
 IMAGE_ROOT = "ghcr.io/happepls/oral_app/"
 DOCKER = ["sudo", "-n", "docker"]
+NGINX_CONFIG = "/etc/nginx/nginx.conf"
+CLIENT_LEGACY_MOUNT = "./source/client/client.nginx.conf:/etc/nginx/nginx.conf:ro"
 COMPOSE = [*DOCKER, "compose",
            "--env-file", ".env", "--env-file", "source-settings.env", "--env-file", "providers.env",
            "--env-file", "stripe-live.env", "--env-file", "notification-live.env",
@@ -34,7 +36,7 @@ def validate(plan):
 
 
 def pin_images(source, refs):
-    """Edit only the explicit image scalar in the existing app service stanza."""
+    """Pin service images and retire the old client's nginx bind on its first update."""
     lines = source.splitlines(keepends=True)
     section = service = None
     seen = set()
@@ -46,6 +48,16 @@ def pin_images(source, refs):
         match = re.fullmatch(r"  ([\w-]+):\s*", line)
         if match:
             service = match[1]
+        elif service == CLIENT and CLIENT in refs and line.rstrip() == "      - " + CLIENT_LEGACY_MOUNT:
+            # Keep any adjacent mounts. Remove the volumes key only if this
+            # was its sole list entry; leave unrelated stanzas byte-for-byte.
+            before = next(i for i in range(index - 1, -1, -1)
+                          if lines[i].strip() and not lines[i].lstrip().startswith("#"))
+            after = next((item for item in lines[index + 1:]
+                          if item.strip() and not item.lstrip().startswith("#")), "")
+            if lines[before].rstrip() == "    volumes:" and not after.startswith("      "):
+                lines[before] = ""
+            lines[index] = ""
         elif service in refs and re.fullmatch(r"    image: [^\s#]+\s*", line):
             if service in seen:
                 raise ValueError("duplicate image entry")
@@ -54,6 +66,28 @@ def pin_images(source, refs):
     if seen != set(refs):
         raise ValueError("unexpected host Compose image layout")
     return "".join(lines)
+
+
+def check_mounts(service, spec):
+    # A healthy container can still serve an old bundle or process mounted JS.
+    # The host-managed public asset permissions hook is outside these paths.
+    if service in ("api-gateway", CLIENT):
+        protected = ("/etc/nginx", "/usr/share/nginx/html")
+    else:
+        protected = ("/usr/src/app", "/app")
+    for mount in spec.get("volumes", []):
+        target = PurePosixPath(mount["target"])
+        for item in protected:
+            path = PurePosixPath(item)
+            if target == path or target in path.parents or path in target.parents:
+                raise RuntimeError(f"{service} mount masks released application files")
+
+
+def nginx_hash(command):
+    checksum = output(*command, "sha256sum", NGINX_CONFIG).split()
+    if len(checksum) != 2 or not re.fullmatch("[0-9a-f]{64}", checksum[0]) or checksum[1] != NGINX_CONFIG:
+        raise RuntimeError("could not verify nginx configuration")
+    return checksum[0]
 
 
 def output(*cmd):
@@ -116,8 +150,14 @@ def rollout(plan, phase, actor, token, check_attempt):
     with tempfile.NamedTemporaryFile(dir=archive, prefix=f"{plan['commit']}-{phase}-",
                                      suffix=".json", mode="w", delete=False) as receipt:
         json.dump(previous, receipt, sort_keys=True)
+        # The original client image may need its host-mounted nginx config.
+        # Keep the exact pre-rollout source privately beside its image receipt.
+        original_path = Path(receipt.name).with_suffix(".yaml")
+        with os.fdopen(os.open(original_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as backup:
+            backup.write(original)
     print("Rollback images", json.dumps(previous, sort_keys=True), flush=True)
 
+    nginx_images = {}
     with tempfile.TemporaryDirectory() as credentials:
         auth = base64.b64encode(f"{actor}:{token}".encode()).decode()
         Path(credentials, "config.json").write_text(json.dumps({"auths": {"ghcr.io": {"auth": auth}}}))
@@ -128,6 +168,10 @@ def rollout(plan, phase, actor, token, check_attempt):
                            '{{index .Config.Labels "org.opencontainers.image.revision"}}', ref)
             if label != plan["commit"]:
                 raise RuntimeError("pulled image revision differs from the approved commit")
+            if service in ("api-gateway", CLIENT):
+                nginx_images[service] = nginx_hash([
+                    *DOCKER, "run", "--rm", "--network", "none", "--entrypoint", "", ref,
+                ])
     if phase == "client":
         google_id = config["user-service"]["environment"].get("GOOGLE_CLIENT_ID")
         if google_id:
@@ -145,14 +189,23 @@ def rollout(plan, phase, actor, token, check_attempt):
         for service in selected:
             if effective[service]["image"] != refs[service]:
                 raise RuntimeError("production Compose overrides approved image")
+            check_mounts(service, effective[service])
         for service in selected:
             check_candidate()
             started.append(service)
             subprocess.run([*up, service], check=True)
             if running(service) != [image_id(refs[service]), "running", "healthy"]:
                 raise RuntimeError("candidate is unhealthy or has unexpected image")
+            if service in nginx_images:
+                if nginx_hash([*COMPOSE, "exec", "-T", service]) != nginx_images[service]:
+                    raise RuntimeError(f"{service} nginx configuration differs from the approved image")
+        if "api-gateway" in started:
+            # nginx resolves the client's literal api-gateway upstream on reload.
+            check_candidate()
+            subprocess.run([*COMPOSE, "exec", "-T", CLIENT, "nginx", "-s", "reload"], check=True)
         subprocess.run(["curl", "--fail", "--silent", "--show-error", "--output", "/dev/null",
-                        "--max-time", "15", "https://guajiguaji.top/api/users/health"], check=True)
+                        "--retry", "3", "--retry-connrefused", "--max-time", "15",
+                        "https://guajiguaji.top/api/users/health"], check=True)
         check_candidate()
     except BaseException:
         atomic_write(app, original)
@@ -161,6 +214,8 @@ def rollout(plan, phase, actor, token, check_attempt):
             for service in started:
                 if running(service) != [previous[service]["id"], "running", "healthy"]:
                     raise RuntimeError("rollback requires operator verification")
+            if "api-gateway" in started:
+                subprocess.run([*COMPOSE, "exec", "-T", CLIENT, "nginx", "-s", "reload"], check=True)
         raise
     print("Healthy approved images", json.dumps({s: refs[s] for s in selected}, sort_keys=True))
 

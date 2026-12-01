@@ -133,6 +133,19 @@ class ApprovalTests(unittest.TestCase):
             with self.assertRaisesRegex(approval.ReleaseError, 'candidate_or_checks_changed'):
                 self.obtain()
 
+    def test_release_plan_requires_every_app_backend_and_excludes_data_or_ops_services(self):
+        original = self.plan['images']
+        for missing in ('comms-service', 'api-gateway'):
+            with self.subTest(missing=missing), patch.dict(self.plan, images={k: v for k, v in original.items() if k != missing}):
+                self.archive()
+                with self.assertRaisesRegex(approval.ReleaseError, 'invalid_plan_targets'):
+                    self.obtain()
+        for extra in ('postgres', 'mongo', 'redis', 'backup-service', 'uptime-kuma'):
+            with self.subTest(extra=extra), patch.dict(self.plan, images={**original, extra: 'unexpected'}):
+                self.archive()
+                with self.assertRaisesRegex(approval.ReleaseError, 'invalid_plan_targets'):
+                    self.obtain()
+
     def test_http_error_hides_signed_urls_and_credentials(self):
         self.gh.download.side_effect = urllib.error.URLError('private signed URL')
         with self.assertRaisesRegex(approval.ReleaseError, '^approval_evidence_unavailable$'):

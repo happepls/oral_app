@@ -2,15 +2,32 @@
 
 ## 生产发布
 
-在 GitHub Actions 的 `guaji-1 production release` 中，从 `master` 选择 `backend`。默认 dry run 会列出该提交的工作流结果与三份后端 GHCR 镜像摘要。执行实际发布时取消 dry run，由 production 环境的审核人核对摘要并批准。受保护环境需要 `GUAJI_SSH_HOST`、`GUAJI_SSH_USER`、专用 `GUAJI_SSH_KEY` 和通过可信渠道核对的 `GUAJI_SSH_KNOWN_HOSTS`。主机名要与 known_hosts 条目匹配。后端部署成功后，同一工作流构建专供生产的客户端镜像并发布 `guaji-<完整提交 SHA>` 标签。客户端阶段只接受由该标签解析出的摘要。构建从仓库变量 `GUAJI_GOOGLE_CLIENT_ID` 读取公开 OAuth 客户端 ID。
+合并到 `master` 后，Actions 等待同一提交的 CI Pipeline、Docker Build and Push、Security Scan 和 SDLC Governance 全部通过，再自动申请后端发布。production 环境的审核人核对提交、检查结果和镜像摘要后批准。后端完成后，Actions 用同一提交和仓库变量 `GUAJI_GOOGLE_CLIENT_ID` 构建生产前端镜像，发布 `guaji-<完整提交 SHA>` 标签，再自动申请第二次审批。审批前可以用合成账号完成三轮评分，核对落库和 REST 进度。前端批准上线后，在移动端完成 Recall 试听、跟读和反馈验收。
 
-主机使用 SSH 用户的 `~/oral-app-migration`，依次加载 `.env`、`source-settings.env`、`providers.env`、`stripe-live.env` 和 `notification-live.env`，合并 `compose.yaml`、`compose.app.yaml`、`compose.production.yaml`，启用 `ai` profile。发布程序将选中服务的摘要写回 `compose.app.yaml`，各服务使用宿主已有的配置和挂载。
+后端依次更新 user-service、history-analytics-service、media-processing-service、conversation-service、workflow-service、ai-omni-service、comms-service、developer-api-service、api-gateway。切换 client-app 前再次核对这九个服务的运行镜像和健康状态。PostgreSQL、MongoDB、Redis 保持运行。若 `master` 已前移，旧提交停止推进。若某次审批被拒或发布失败，可在 `guaji-1 production release` 中手动选择阶段重试。手动入口默认 dry run，可先预览摘要。
 
-Actions 专用公钥在 SSH 用户的 `authorized_keys` 中带有 `restrict,command="/usr/bin/python3 -EsB /usr/local/lib/guaji-release/guaji_rollout.py"`。运维管理员通过已有管理连接将仓库的 `guaji_rollout.py`、`guaji_approval.py`、`release_gates.py` 安装到此目录，目录和文件由 root 拥有。修改这三个脚本后，发布前须从评审通过的版本同步。主机只接受包含运行 ID、尝试次数、工件名和阶段的发布命令，自行从 GitHub 验证审批并取回清单，核对已安装脚本的 SHA-256。更换密钥时应生成新专用密钥，验证强制命令限制后替换环境 Secret 并移除旧公钥。
+Actions 在 CI 构建镜像。主机从 GHCR 按摘要拉取，检查提交标签，然后使用 `~/oral-app-migration` 下的 `compose.yaml`、`compose.app.yaml`、`compose.production.yaml` 和 `ai` profile 逐个切换容器。生产环境依次加载 `.env`、`source-settings.env`、`providers.env`、`stripe-live.env` 和 `notification-live.env`。网关和前端使用 Docker 内网 DNS。首次更新前端时会移除旧源码目录中的 nginx 配置挂载，保留生产资源权限脚本，并核对运行容器的配置与镜像一致。
 
-后端阶段依次检查 workflow-service、ai-omni-service、user-service 的实际镜像与健康状态。用合成账号完成一次三轮评分，核对数据库增量、REST 恢复和页面进度后，再对同一提交运行并批准 `client` 阶段。该阶段会重查三个运行中的后端。最后用移动端完成一次 Recall 试听、跟读与评分反馈验收。
+production 环境保存 `GUAJI_SSH_HOST`、`GUAJI_SSH_USER`、专用 `GUAJI_SSH_KEY` 与已核对主机指纹的 `GUAJI_SSH_KNOWN_HOSTS`。在主机将 `scripts/release/guaji-release-entry.sh` 安装为 root 拥有的 `/usr/local/lib/guaji-release-entry`（0755）。Actions 公钥在 SSH 用户的 `authorized_keys` 使用 `restrict,command="/usr/local/lib/guaji-release-entry"`。原 `guaji-release` 命令使用 `/usr/local/lib/guaji-release/`，新的 `guaji-app-release` 使用 `/usr/local/lib/guaji-app-release/`。两个目录均由 root 拥有，各自保存对应版本的 `guaji_rollout.py`、`guaji_approval.py`、`release_gates.py`。更新主机脚本时须核对仓库版本。入口只接受受限发布命令，主机从 GitHub 验证活动任务、审批与清单，并核对三个脚本摘要。
 
-每次运行在主机的 `release-history/` 保存改动前的镜像引用与容器镜像 ID，工作流日志也记录这些值。服务启动或健康探针失败时，程序恢复原 Compose 并重启此次已尝试更新的服务。需要人工回退时，核对相应 receipt 与本机保留的镜像 ID，将受影响服务的 image 恢复为该引用，使用上述 Compose 参数执行 `up -d --no-deps --no-build --pull never --wait <service>` 并复验业务。
+如果切换失败，程序恢复原 Compose，重启本次已切换的服务并核对镜像 ID。人工回退时，在主机的 `release-history/` 找到该次发布对应的 `.json` 镜像记录与同名私有 `.yaml` 配置快照。核对其后的发布，按需恢复受影响服务的 image 和挂载，以原 Compose 参数执行 `up -d --no-deps --no-build --pull never --wait <service>`。回退网关后重载前端 nginx，复验公网健康接口和业务。
+
+## 腾讯云 CLI
+
+guaji-1 的 `ubuntu` 用户使用 `~/.local/bin/tccli`，独立 Python 环境位于 `~/.local/share/guaji-tccli`。地域为新加坡 `ap-singapore`。在自己的终端运行以下命令，交互填写专用 CAM 身份的 SecretId 和 SecretKey，保留该地域。凭据保存在 `ubuntu` 的私有配置目录。
+
+```bash
+ssh -t guaji1 'umask 077; ~/.local/bin/tccli configure'
+```
+
+在 guaji-1 登录终端运行以下命令，将实例占位符替换为第一条返回的 ID。实例和防火墙查询分别使用 `lighthouse:DescribeInstances`、`lighthouse:DescribeFirewallRules`。免登录命令由自动化助手 TAT 执行，需要对应实例上的 `tat:RunCommand` 权限，查询执行结果使用 `tat:DescribeInvocationTasks`。[腾讯云 CLI 配置](https://cloud.tencent.com/document/product/440/34012) · [TAT RunCommand](https://cloud.tencent.com/document/api/1340/52676)
+
+```bash
+tccli lighthouse DescribeInstances --Limit 1
+tccli lighthouse DescribeFirewallRules --InstanceId lhins-EXAMPLE
+tccli tat RunCommand --InstanceIds '["lhins-EXAMPLE"]' --Username ubuntu --Content "$(printf %s hostname | base64)"
+tccli tat DescribeInvocationTasks --Filters '[{"Name":"invocation-id","Values":["inv-EXAMPLE"]}]' --HideOutput false
+```
 
 ## 每日备份和恢复
 
