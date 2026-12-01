@@ -5,6 +5,7 @@ const http = require('http');
 const { checkAccess } = require('./sceneAccess');
 const { checkLoginSession } = require('./loginSession');
 const { accessCookie, sessionCredential } = require('./sessionCredential');
+const { selectAudioTrial, recordTrialEvent } = require('./audioTrial');
 
 const sessions = new Map();
 const activeConnections = new Map();
@@ -157,6 +158,7 @@ wss.on('connection', async function connection(clientWs, req) {
       return;
     }
 
+    const trial = selectAudioTrial({ claims: decoded, scenario, mode, requested: queryObject.audio_trial });
     const connectionKey = `${userId}:${sessionId}`;
     const previousConnection = activeConnections.get(connectionKey);
     if (previousConnection && previousConnection !== clientWs) {
@@ -185,6 +187,26 @@ wss.on('connection', async function connection(clientWs, req) {
     let bridgeReady = false;
     let downstreamCloseStarted = false;
     const messageQueue = [];
+    let trialReady = false;
+    let activityDate = '';
+    let pendingCut = null;
+    let queuedBytes = 0;
+    const finishCut = (interruptMs = null) => {
+      if (!pendingCut) return;
+      clearTimeout(pendingCut.timer);
+      pendingCut = null;
+      recordTrialEvent(trial, 'interrupt', {
+        source: 'web_audio', outcome: interruptMs === null ? 'unconfirmed' : 'stopped', interrupt_ms: interruptMs,
+      });
+    };
+    const announceTrial = () => {
+      if (!trial || clientWs.readyState !== WebSocket.OPEN) return;
+      clientWs.send(JSON.stringify({ type: 'audio_trial_route', payload: {
+        variant: trialReady ? trial.variant : null, assignment: trial.assignment,
+        allow_override: trial.allowOverride,
+      } }));
+    };
+    announceTrial();
 
     const closeClientForUpstreamFailure = (upstreamCode, upstreamReason) => {
       if (downstreamCloseStarted || clientWs.readyState !== WebSocket.OPEN) return;
@@ -244,6 +266,17 @@ wss.on('connection', async function connection(clientWs, req) {
         try {
           const messageStr = message.toString();
           const parsedMessage = JSON.parse(messageStr);
+          if (parsedMessage.type === 'audio_trial_cut') {
+            const ms = parsedMessage.payload?.interrupt_ms;
+            if (trialReady && pendingCut && parsedMessage.payload?.cut_id === pendingCut.id) {
+              finishCut(Number.isFinite(ms) && ms >= 0 && ms <= 120000 ? Math.round(ms) : null);
+            }
+            return;
+          }
+          if (trialReady && parsedMessage.type === 'interrupt' && typeof parsedMessage.trial_cut_id === 'string') {
+            finishCut();
+            pendingCut = { id: parsedMessage.trial_cut_id.slice(0, 64), timer: setTimeout(finishCut, 5000) };
+          }
           if (parsedMessage.type === 'session_start') {
             parsedMessage.userId = userId;
             delete parsedMessage.token;
@@ -291,6 +324,11 @@ wss.on('connection', async function connection(clientWs, req) {
       if (bridgeReady && aiServiceWs && aiServiceWs.readyState === WebSocket.OPEN) {
         forwardToAI(message, isBinary);
       } else {
+        queuedBytes += message.length;
+        if (messageQueue.length >= 100 || queuedBytes > 2 * 1024 * 1024) {
+          clientWs.close(1009, 'Initial message buffer exceeded');
+          return;
+        }
         messageQueue.push({ message, isBinary });
       }
     };
@@ -298,12 +336,24 @@ wss.on('connection', async function connection(clientWs, req) {
     clientWs.on('message', handleClientMessage);
     for (const { message, isBinary } of earlyMessages) handleClientMessage(message, isBinary);
 
+    const startUpstream = () => {
     try {
       // Build connection URL — token is passed via Authorization header (not URL) to avoid log exposure
-      const aiUrl = new URL(AI_SERVICE_URL);
+      const isAudio = trial?.variant === 'audio';
+      const aiUrl = new URL(isAudio ? process.env.AUDIO_FLASH_WS_URL : AI_SERVICE_URL);
+      if (trial) {
+        aiUrl.searchParams.set('trial_participant_key', trial.participantKey);
+        aiUrl.searchParams.set('trial_session_key', trial.sessionKey);
+        aiUrl.searchParams.set('trial_variant', trial.variant);
+        aiUrl.searchParams.set('trial_assignment', trial.assignment);
+      }
       aiUrl.searchParams.set('sessionId', sessionId);
       if (scenario) aiUrl.searchParams.set('scenario', scenario);
-      if (voice) aiUrl.searchParams.set('voice', voice);
+      if (isAudio) {
+        aiUrl.searchParams.set('voice', ['Tina', 'Serena', 'Evan', 'Arda'].includes(voice) ? voice : 'Tina');
+      } else if (voice) {
+        aiUrl.searchParams.set('voice', voice);
+      }
       if (mode) aiUrl.searchParams.set('mode', mode);
 
       console.log(`[AI_CONNECT] user=${userId} session=${sessionId} mode=${mode || 'scenario'}`);
@@ -313,11 +363,27 @@ wss.on('connection', async function connection(clientWs, req) {
         headers: {
           'User-Agent': 'Oral-AI-Comms-Service/1.0',
           'Authorization': `Bearer ${aiToken}`,
+          ...(trial && { 'X-Guaji-Internal-Auth': process.env.INTERNAL_AUTH_SECRET }),
         }
       };
 
       // Set connection timeout to prevent hanging
+      const socket = new WebSocket(aiUrl.toString(), wsOptions);
+      aiServiceWs = socket;
+      const fallback = () => {
+        if (!isAudio || trialReady || socket !== aiServiceWs || clientWs.readyState !== WebSocket.OPEN) return false;
+        clearTimeout(connectionTimeout);
+        aiServiceWs = null;
+        socket.terminate();
+        trial.variant = 'omni';
+        trial.assignment = 'fallback';
+        announceTrial();
+        startUpstream();
+        return true;
+      };
       const connectionTimeout = setTimeout(() => {
+        if (socket !== aiServiceWs) return;
+        if (fallback()) return;
         if (!bridgeReady && aiServiceWs && aiServiceWs.readyState === WebSocket.CONNECTING) {
           console.log(`Connection timeout for user ${userId} after 15 seconds`);
           aiServiceWs.close();
@@ -330,37 +396,27 @@ wss.on('connection', async function connection(clientWs, req) {
         }
       }, 15000);
 
-      aiServiceWs = new WebSocket(aiUrl.toString(), wsOptions);
-
-      aiServiceWs.on('open', () => {
-        console.log(`[AI_OPEN] Successfully connected to AI Service for user ${userId} and session ${sessionId}`);
-        clearTimeout(connectionTimeout);
-
-        // Session is now initialized via query params, no need to send session_start
-        // AI service will send connection_established, so we don't duplicate it
-        
-        // Log when we receive connection_established from AI service
-        const originalOnMessage = aiServiceWs.onmessage;
-        aiServiceWs.onmessage = (event) => {
-          try {
-            const msg = JSON.parse(event.data.toString());
-            if (msg.type === 'connection_established') {
-              console.log(`[CONN_ESTABLISHED] Received from AI service for user ${userId}, forwarding to client`);
-            }
-          } catch (e) {
-            // Not JSON, ignore
-          }
-          if (originalOnMessage) originalOnMessage.call(aiServiceWs, event);
-        };
-
+      const flushQueue = () => {
         bridgeReady = true;
+        queuedBytes = 0;
         while (messageQueue.length > 0) {
           const { message, isBinary } = messageQueue.shift();
           forwardToAI(message, isBinary);
         }
+      };
+      socket.on('open', () => {
+        if (socket !== aiServiceWs) return;
+        console.log(`[AI_OPEN] Successfully connected to AI Service for user ${userId} and session ${sessionId}`);
+        // Flash holds all learner input until the provider is ready, so a
+        // pre-ready fallback cannot submit the same recording to both arms.
+        if (!isAudio) {
+          clearTimeout(connectionTimeout);
+          flushQueue();
+        }
       });
 
-      aiServiceWs.on('error', (error) => {
+      socket.on('error', (error) => {
+        if (socket !== aiServiceWs || fallback()) return;
         console.error(`AI Service WebSocket error for user ${userId}:`, error.message);
         clearTimeout(connectionTimeout);
         
@@ -374,7 +430,8 @@ wss.on('connection', async function connection(clientWs, req) {
         }
       });
 
-      aiServiceWs.on('message', (message) => {
+      socket.on('message', (message) => {
+        if (socket !== aiServiceWs) return;
         if (clientWs.readyState === WebSocket.OPEN) {
           let isJson = false;
           let messageString = '';
@@ -389,6 +446,22 @@ wss.on('connection', async function connection(clientWs, req) {
           }
 
           if (isJson) {
+            if (trial && data.type === 'connection_established' && !trialReady) {
+              trialReady = true;
+              clearTimeout(connectionTimeout);
+              recordTrialEvent(trial, 'session_open');
+              announceTrial();
+              if (isAudio) flushQueue();
+            } else if (isAudio && !trialReady && data.type === 'error'
+                && String(data.payload?.code || '').startsWith('dashscope_') && fallback()) {
+              return;
+            } else if (trialReady && data.type === 'user_audio_received') {
+              const today = new Date().toISOString().slice(0, 10);
+              if (activityDate !== today) {
+                activityDate = today;
+                recordTrialEvent(trial, 'activity');
+              }
+            }
             if (data.type === 'audio_response' && data.payload) {
               try {
                 const audioBuffer = Buffer.from(data.payload, 'base64');
@@ -406,7 +479,6 @@ wss.on('connection', async function connection(clientWs, req) {
                 type: 'ai_response',
                 text: data.payload
               });
-              console.log(`Forwarding AI text response to user ${userId}: ${data.payload}`);
               clientWs.send(responseToClient);
             } else {
               console.log(`Forwarding ${data.type} from AI service to user ${userId}`);
@@ -419,7 +491,10 @@ wss.on('connection', async function connection(clientWs, req) {
         }
       });
 
-      aiServiceWs.on('close', (code, reason) => {
+      socket.on('close', (code, reason) => {
+        if (socket !== aiServiceWs) return;
+        clearTimeout(connectionTimeout);
+        if (code !== 1008 && code !== 4400 && fallback()) return;
         console.log(`Connection to AI service closed for user ${userId}. Code: ${code}, Reason: ${reason?.toString()}`);
         closeClientForUpstreamFailure(code, reason);
       });
@@ -440,8 +515,12 @@ wss.on('connection', async function connection(clientWs, req) {
         closeClientForUpstreamFailure(1011, error.message);
       }
     }
+    };
+    startUpstream();
 
     clientWs.on('close', () => {
+      finishCut();
+      if (trialReady) recordTrialEvent(trial, 'session_end');
       console.log(`Client connection closed for user ${userId}.`);
       if (activeConnections.get(connectionKey) === clientWs) {
         activeConnections.delete(connectionKey);

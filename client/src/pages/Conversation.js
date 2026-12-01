@@ -468,6 +468,9 @@ function Conversation() {
   const [teachingState, setTeachingState] = useState(null);
   useEffect(() => { if (!isConnected) setTeachingState(null); }, [isConnected]);
   const [webSocketError, setWebSocketError] = useState(null);
+  const [audioTrial, setAudioTrial] = useState(null);
+  const requestedAudio = new URLSearchParams(window.location.search).get('audio_trial');
+  const audioChoiceRef = useRef(['audio', 'omni'].includes(requestedAudio) ? requestedAudio : 'auto');
   // Set true when the backend explicitly rejects this connection (e.g.
   // "Invalid scenario" error frame, or a 1008/4400 close). Guards the close
   // handler from clearing/overwriting the user-facing error and from
@@ -935,6 +938,7 @@ function Conversation() {
   const currentRecordingSessionIdRef = useRef(null); // Track current recording session to ignore cancelled audio
   const audioInputUploadRef = useRef(new AudioInputUpload());
   const recordingLatencyRef = useRef(null);
+  const interruptGestureRef = useRef(null);
   const recordingScopeRef = useRef(null);
   const messagesEndRef = useRef(null);
   const socketRef = useRef(null);
@@ -1015,12 +1019,12 @@ function Conversation() {
   };
 
   // Stop audio playback
-  const stopAudioPlayback = () => {
+  const stopAudioPlayback = (onSourcesEnded) => {
     clearTimeout(playbackStartTimerRef.current);
     playbackStartObserverRef.current = null;
     if (activeAudioResponseIdRef.current) audioPlaybackByResponseRef.current.set(activeAudioResponseIdRef.current, 'cancelled');
     isInterruptedRef.current = true;
-    pcmSchedulerRef.current?.stop();
+    pcmSchedulerRef.current?.stop(onSourcesEnded);
     responseAudioRouterRef.current?.reset();
     receivedStreamAudioRef.current = false;
     activeAudioResponseIdRef.current = null;
@@ -1648,6 +1652,13 @@ function Conversation() {
 
       // Handle different message types
       switch (data.type) {
+        case 'audio_trial_route':
+          setAudioTrial({
+            variant: ['omni', 'audio'].includes(data.payload?.variant) ? data.payload.variant : null,
+            assignment: data.payload?.assignment,
+            allowOverride: data.payload?.allow_override === true,
+          });
+          break;
         case 'session_restored': {
            markConnectionReady();
            const restored = data.payload || {};
@@ -2665,6 +2676,7 @@ function Conversation() {
     }
     if (pendingResetRef.current || resetInFlightRef.current) return;
     const attemptId = ++connectionAttemptRef.current;
+    setAudioTrial(null);
     clearStableConnectionTimer();
     setIsConnected(false);
 
@@ -2739,6 +2751,9 @@ function Conversation() {
     }
     if (signal?.aborted || attemptId !== connectionAttemptRef.current) return;
     wsUrl = `${protocol}//${wsHost}/api/v1/realtime?ticket=${encodeURIComponent(realtime.ticket)}&sessionId=${encodeURIComponent(effectiveSessionId)}${scenario ? `&scenario=${encodeURIComponent(scenario)}` : ''}&voice=${encodeURIComponent(voice)}${mode ? `&mode=${encodeURIComponent(mode)}` : ''}`;
+    if (!mode && scenario && audioChoiceRef.current !== 'auto') {
+      wsUrl += `&audio_trial=${encodeURIComponent(audioChoiceRef.current)}`;
+    }
 
     // Create optimized WebSocket connection
     socketRef.current = new OptimizedWebSocket(wsUrl, {
@@ -3394,7 +3409,17 @@ function Conversation() {
 
     // Always stop audio playback immediately (interrupt AI response)
     if (activeAudioResponseIdRef.current) expressionInterruptedResponsesRef.current.add(activeAudioResponseIdRef.current);
-    stopAudioPlayback();
+    const cutSocket = socketRef.current;
+    const cutStarted = interruptGestureRef.current;
+    interruptGestureRef.current = null;
+    const observeCut = cutStarted !== null && audioTrial?.variant && streamedAudioSinceCutRef.current && pcmSchedulerRef.current?.hasScheduledAudio;
+    stopAudioPlayback(observeCut ? () => {
+      if (socketRef.current === cutSocket && cutSocket?.readyState === WebSocket.OPEN) {
+        cutSocket.send(JSON.stringify({ type: 'audio_trial_cut', payload: {
+          cut_id: newId, interrupt_ms: Math.round(performance.now() - cutStarted),
+        } }));
+      }
+    } : undefined);
     isInterruptedRef.current = true; // Mark as interrupted
 
     // 1. Force finalize ALL previous messages
@@ -3415,7 +3440,7 @@ function Conversation() {
     // Send interruption signal to backend
     console.log('🔇 Interruption triggered - stopping AI response and starting new turn');
     if (socketRef.current?.getReadyState?.() === WebSocket.OPEN || socketRef.current?.readyState === WebSocket.OPEN) {
-        socketRef.current.send(JSON.stringify({ type: 'interrupt' }));
+        socketRef.current.send(JSON.stringify({ type: 'interrupt', ...(observeCut && { trial_cut_id: newId }) }));
         socketRef.current.send(JSON.stringify({ type: 'user_audio_started', payload: { input_id: newId, scope: recordingScopeRef.current } }));
     }
   };
@@ -3643,6 +3668,35 @@ function Conversation() {
             </span>
           </div>
         </header>
+        {audioTrial && !isTourMode && !isDailyQAMode && !isRecallMode && (
+          <div className="flex items-center gap-3 px-4 py-1 text-xs bg-white border-b border-gray-100">
+            {audioTrial.allowOverride && (
+              <label>
+                {t('audio_trial_label')}{' '}
+                <select aria-label={t('audio_trial_label')} value={audioChoiceRef.current}
+                  disabled={isUserRecording || isWaitingForAIResponse || !isConnected}
+                  onChange={event => {
+                    if (currentRecordingSessionIdRef.current || audioInputUploadRef.current.pending) return;
+                    audioChoiceRef.current = event.target.value;
+                    const url = new URL(window.location.href);
+                    if (audioChoiceRef.current === 'auto') url.searchParams.delete('audio_trial');
+                    else url.searchParams.set('audio_trial', audioChoiceRef.current);
+                    window.history.replaceState(window.history.state, '', url);
+                    stopAudioPlayback();
+                    connectWebSocketRef.current?.(sessionIdRef.current, { suppressWelcome: true });
+                  }}>
+                  <option value="auto">{t('audio_trial_auto')}</option>
+                  <option value="omni">Omni</option>
+                  <option value="audio">Audio</option>
+                </select>
+              </label>
+            )}
+            <span role="status">{isConnected && audioTrial.variant
+              ? t(audioTrial.assignment === 'fallback' ? 'audio_trial_fallback' : 'audio_trial_connected',
+                { provider: audioTrial.variant === 'omni' ? 'Omni' : 'Audio' })
+              : t('audio_trial_waiting')}</span>
+          </div>
+        )}
       </div>
 
       {/* 每日鼓励 Banner（软提示，非硬限制；真正的轮次硬护栏由后端 daily_limit_reached 负责）。
@@ -4106,7 +4160,11 @@ function Conversation() {
                     <RealTimeRecorder
                       ref={recorderRef}
                       isConnected={isConnected}
-                      onBeforeStart={() => { void initAudioContext().catch(() => {}); }}
+                      onBeforeStart={() => {
+                        interruptGestureRef.current = audioTrial?.variant && streamedAudioSinceCutRef.current
+                          && pcmSchedulerRef.current?.hasScheduledAudio ? performance.now() : null;
+                        void initAudioContext().catch(() => {});
+                      }}
                       onStart={handleRecordingStart}
                       canStart={() => {
                         if (!audioInputUploadRef.current.pending) return true;

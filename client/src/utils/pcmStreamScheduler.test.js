@@ -45,6 +45,23 @@ function fakeAudioContext() {
 }
 
 describe('PcmStreamScheduler', () => {
+  test('interrupt measurement waits for every stopped Web Audio source to end', async () => {
+    const { context, sources } = fakeAudioContext();
+    const scheduler = createPcmStreamScheduler(context, { primingMs: 0 });
+    await scheduler.enqueue(pcm16(1000, 2000));
+    await scheduler.enqueue(pcm16(2000, 1000));
+    const listeners = [];
+    sources.forEach(node => {
+      node.addEventListener = (event, listener) => { expect(event).toBe('ended'); listeners.push(listener); };
+    });
+    const measured = jest.fn();
+    scheduler.stop(measured);
+    expect(sources.every(source => source.stop.mock.calls.length === 1)).toBe(true);
+    listeners[0]();
+    expect(measured).not.toHaveBeenCalled();
+    listeners[1]();
+    expect(measured).toHaveBeenCalledTimes(1);
+  });
   test('unpacks response identity while accepting legacy raw PCM', () => {
     const id = Uint8Array.from('response-1', character => character.charCodeAt(0));
     const packet = new Uint8Array(4 + id.length + 2);

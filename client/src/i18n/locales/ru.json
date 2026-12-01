@@ -1,4 +1,9 @@
 {
+  "audio_trial_label": "Локальная проверка голоса",
+  "audio_trial_auto": "Автоматически",
+  "audio_trial_connected": "Подключено к {{provider}}",
+  "audio_trial_fallback": "Подключено к {{provider}} (резервное подключение)",
+  "audio_trial_waiting": "Ожидание голосового подключения",
   "discovery_focus_label": "Продолжайте учиться",
   "discovery_continue": "Продолжить практику",
   "discovery_choose_scene": "Выбрать сценарий",

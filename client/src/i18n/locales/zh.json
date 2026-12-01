@@ -1,4 +1,9 @@
 {
+  "audio_trial_label": "本地语音测试",
+  "audio_trial_auto": "自动",
+  "audio_trial_connected": "已连接 {{provider}}",
+  "audio_trial_fallback": "已连接 {{provider}}（回退）",
+  "audio_trial_waiting": "等待语音连接",
   "discovery_focus_label": "继续你的学习",
   "discovery_continue": "继续练习",
   "discovery_choose_scene": "选择练习场景",

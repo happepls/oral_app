@@ -31,7 +31,9 @@ from dashscope.audio.qwen_omni import (
 )
 import dashscope
 try:
-    from .dashscope_config import classify_connection_error, connect_with_retry, resolve_dashscope_config
+    from .dashscope_config import audio_flash_endpoint, classify_connection_error, connect_with_retry, resolve_dashscope_config
+    from .audio_flash import AudioFlashConversation, MODEL as AUDIO_FLASH_MODEL
+    from .audio_trial_metrics import TrialUsage
     from . import product_analytics
     from . import expression_feedback
     from .current_turn_teaching import CurrentTurnTeaching
@@ -39,7 +41,9 @@ try:
     from .audio_input import AudioInput, needs_access_check
     from . import scenario_generation
 except ImportError:  # tests and direct `python app/main.py` load it as a module
-    from dashscope_config import classify_connection_error, connect_with_retry, resolve_dashscope_config
+    from dashscope_config import audio_flash_endpoint, classify_connection_error, connect_with_retry, resolve_dashscope_config
+    from audio_flash import AudioFlashConversation, MODEL as AUDIO_FLASH_MODEL
+    from audio_trial_metrics import TrialUsage
     import product_analytics
     import expression_feedback
     from current_turn_teaching import CurrentTurnTeaching
@@ -54,11 +58,13 @@ logger = logging.getLogger("app.main")
 
 async def _ping_realtime_transport(conversation):
     """Keep the provider socket alive without adding audio to the user's input."""
-    socket = getattr(getattr(conversation, "ws", None), "sock", None)
-    if socket is None or not getattr(socket, "connected", False):
-        return
     try:
-        await asyncio.to_thread(socket.ping)
+        if isinstance(conversation, AudioFlashConversation):
+            await asyncio.to_thread(conversation.ping)
+        else:
+            socket = getattr(getattr(conversation, "ws", None), "sock", None)
+            if socket is not None and getattr(socket, "connected", False):
+                await asyncio.to_thread(socket.ping)
     except Exception as exc:
         logger.warning("Realtime transport ping failed: %s", type(exc).__name__)
 
@@ -1865,6 +1871,7 @@ async def _release_input_reservations(callback, settle_committed=False):
             raise HTTPException(503, 'quota_unavailable') from None
     callback.quota_reservations = {}
     callback.pending_audio_reservation = None
+    callback.quota_reply_waiting_for_asr = None
     callback.awaiting_audio_turn = False
     callback.counts_against_quota = False
 
@@ -3205,6 +3212,7 @@ class WebSocketCallback(OmniRealtimeCallback):
         self.mode = mode
         self.phase_key = f"{user_id}:{scenario or ''}"  # 每个场景独立的 phase key
         self.analytics = product_analytics.ConversationEvidence(self._emit_analytics)
+        self.trial_usage = None
         self._latency_started_at = time.monotonic()
         self._latency_stages = set()
         self.conversation = None
@@ -3225,6 +3233,7 @@ class WebSocketCallback(OmniRealtimeCallback):
         self.scoring_replies_waiting_for_asr = {}
         self.quota_reservations = {}
         self.pending_audio_reservation = None
+        self.quota_reply_waiting_for_asr = None
         self.awaiting_audio_turn = False
         self.processed_turn_ids = {
             str(message.get("turn_id"))
@@ -3530,7 +3539,13 @@ class WebSocketCallback(OmniRealtimeCallback):
         self._mark_latency_stage("dashscope_open")
         self.is_connected = True
         self._last_open_time = time.time()
-        logger.info(f"on_open called, connection_established_sent={self.connection_established_sent}")
+        if not isinstance(self.conversation, AudioFlashConversation):
+            self._announce_connection()
+        self._update_session_prompt()
+        if not self.messages and not self.welcome_sent and not self.welcome_muted:
+            self._trigger_welcome_message()
+
+    def _announce_connection(self):
         # Only send connection_established once per WebSocket session
         if not self.connection_established_sent:
             self.connection_established_sent = True
@@ -3561,7 +3576,7 @@ class WebSocketCallback(OmniRealtimeCallback):
                             "type": "connection_established",
                             "payload": {
                                 "connectionId": "python-session", 
-                                "message": f"Connected to Qwen3-Omni (Role: {self.role})", 
+                                "message": f"Connected to {AUDIO_FLASH_MODEL if isinstance(self.conversation, AudioFlashConversation) else 'Qwen3-Omni'} (Role: {self.role})",
                                 "role": self.role
                             }
                         })
@@ -3575,13 +3590,6 @@ class WebSocketCallback(OmniRealtimeCallback):
 
             # Schedule the delayed send
             asyncio.run_coroutine_threadsafe(send_connection_established(), self.loop)
-        else:
-            logger.warning("connection_established already sent, skipping")
-        self._update_session_prompt()
-        # The guarded trigger also waits for session.updated and the browser's
-        # session_start, so prompt settings and mute intent are known first.
-        if not self.messages and not self.welcome_sent and not self.welcome_muted:
-            self._trigger_welcome_message()
 
     def _update_session_prompt(self, extra_directive: str = None):
         if self.conversation:
@@ -3840,7 +3848,9 @@ class WebSocketCallback(OmniRealtimeCallback):
             return
         self.welcome_sent = True
         try:
-            self.conversation.create_response(instructions=(
+            create = (self.conversation.create_welcome_response if isinstance(self.conversation, AudioFlashConversation)
+                      else self.conversation.create_response)
+            create(instructions=(
                 "Start the current session now, following the configured role and task. "
                 "Give a brief greeting and introduce only the current task in the target language. "
                 "This is a system opening, not a learner answer or evidence of task completion."
@@ -3861,6 +3871,12 @@ class WebSocketCallback(OmniRealtimeCallback):
         if response.get("_teaching_epoch", self.current_turn_teaching.connection_epoch) != self.current_turn_teaching.connection_epoch:
             return
         event_name = response.get('type')
+        if self.trial_usage and not self.loop.is_closed():
+            reported = response.get("response") or {}
+            if event_name == "response.created":
+                self.loop.call_soon_threadsafe(self.trial_usage.start, reported.get("id"))
+            elif event_name == "response.done":
+                self.loop.call_soon_threadsafe(self.trial_usage.record, reported)
         # Try multiple locations for response_id to ensure we capture it from all event types
         rid = (
             response.get('header', {}).get('response_id') or 
@@ -3885,6 +3901,8 @@ class WebSocketCallback(OmniRealtimeCallback):
         elif event_name == 'session.updated':
             self.session_configured = True
             self._mark_latency_stage("session_configured")
+            if isinstance(self.conversation, AudioFlashConversation):
+                self._announce_connection()
             self._trigger_welcome_message()
         async def process_event_unlocked():
             try:
@@ -4677,8 +4695,12 @@ class WebSocketCallback(OmniRealtimeCallback):
                                 return
                             self.current_turn_id = turn_id
                             if self.pending_audio_reservation:
+                                replied = self.quota_reply_waiting_for_asr == (turn_id, self.pending_audio_reservation)
                                 self.quota_reservations[turn_id] = self.pending_audio_reservation
                                 self.pending_audio_reservation = None
+                                if replied:
+                                    self.quota_reply_waiting_for_asr = None
+                                    self._schedule_real_turn_count(turn_id)
                             if user_transcript.strip():
                                 await self.analytics.accept(turn_id, self.analytics_real_mode())
                             await self._safe_send({
@@ -4768,6 +4790,12 @@ class WebSocketCallback(OmniRealtimeCallback):
                             # Settle its reserved quota and release the turn gate,
                             # without charging an unrelated previous turn ID.
                             await _release_input_reservations(self, settle_committed=True)
+                        elif self.pending_audio_reservation and not self.audio_evidence.applies():
+                            # A short tutor reply may finish before the student's final ASR.
+                            # Wait for exactly this committed input before settling its reservation.
+                            binding = self.scoring_inputs_by_response.get(rid)
+                            if binding and binding[1]:
+                                self.quota_reply_waiting_for_asr = (binding[1], self.pending_audio_reservation)
                         else:
                             self._schedule_real_turn_count()
                         if self.analytics_real_mode() and rid not in self.ignored_response_ids:
@@ -4820,7 +4848,13 @@ class WebSocketCallback(OmniRealtimeCallback):
 
     def on_close(self, code: int, message: str) -> None:
         self.is_connected = False
+        if isinstance(self.conversation, AudioFlashConversation) and not self.session_configured:
+            # Initial config rejection belongs to connect_with_retry. Sending a
+            # business disconnect here would race the bridge's pre-ready fallback.
+            return
         if not self.loop.is_closed():
+            if self.trial_usage:
+                self.loop.call_soon_threadsafe(self.trial_usage.close)
             self.loop.call_soon_threadsafe(lambda: self.audio_evidence.invalidate(disconnected=True))
             epoch = self.current_turn_teaching.connection_epoch
             self.loop.call_soon_threadsafe(lambda: self.current_turn_teaching.invalidate()
@@ -4900,6 +4934,13 @@ def _is_valid_scenario(scenario: str) -> bool:
     return _SCENARIO_BAD_RE.search(scenario) is None
 
 _VOICE_RE      = _re.compile(r'^[a-zA-Z0-9_\-]{0,64}$')
+
+def _trusted_trial_usage(websocket, model, provider_url):
+    secret = os.getenv("INTERNAL_AUTH_SECRET", "")
+    supplied = websocket.headers.get("X-Guaji-Internal-Auth", "")
+    if secret and hmac.compare_digest(supplied.encode(), secret.encode()):
+        return TrialUsage.from_query(websocket.query_params, model, provider_url)
+    return None
 
 @app.websocket("/stream")
 async def websocket_endpoint(websocket: WebSocket, token: str = Query(None), sessionId: str = Query(None), scenario: str = Query(None), voice: str = Query(None), mode: str = Query(None)):
@@ -5000,6 +5041,13 @@ async def websocket_endpoint(websocket: WebSocket, token: str = Query(None), ses
     loop = asyncio.get_running_loop()
     
     callback = WebSocketCallback(websocket, loop, user_context, token, user_id, session_id, history_messages, scenario, mode)
+    formal_scene = bool(scenario) and not mode
+    use_audio_flash = formal_scene and os.environ.get("AUDIO_FLASH_ADAPTER", "").lower() == "true"
+    model = AUDIO_FLASH_MODEL if use_audio_flash else os.getenv("QWEN3_OMNI_MODEL", "qwen3.8-omni-flash-realtime")
+    provider_url, provider_key = (audio_flash_endpoint(DASHSCOPE_CONFIG, os.environ) if use_audio_flash
+                                  else (DASHSCOPE_CONFIG.ws_url, DASHSCOPE_CONFIG.ws_api_key))
+    if formal_scene:
+        callback.trial_usage = _trusted_trial_usage(websocket, model, provider_url)
     if had_persisted_history or (current_task_id and mode not in ('recall', 'daily_qa', 'tour', 'magic_repetition')):
         callback.restored_state = {
             "session_id": session_id,
@@ -5089,14 +5137,12 @@ async def websocket_endpoint(websocket: WebSocket, token: str = Query(None), ses
     def connect_dashscope():
         try:
             logger.info(f"Connecting to DashScope for session {session_id}")
-            # Use the workspace endpoint without a query string;
-            # the SDK appends ?model={model} itself.
-            conversation = OmniRealtimeConversation(
-                model=os.getenv("QWEN3_OMNI_MODEL", "qwen3.8-omni-flash-realtime"),
-                callback=callback.current_turn_teaching.bind_callback(),
-                url=DASHSCOPE_CONFIG.ws_url,
-                api_key=DASHSCOPE_CONFIG.ws_api_key,
-            )
+            bound = callback.current_turn_teaching.bind_callback()
+            if use_audio_flash:
+                callback.session_configured = callback.session_ready = False
+                conversation = AudioFlashConversation(callback=bound, url=provider_url, api_key=provider_key)
+            else:
+                conversation = OmniRealtimeConversation(model=model, callback=bound, url=provider_url, api_key=provider_key)
             callback.conversation = conversation
             conversation.connect()
             logger.info(f"DashScope connected call initiated for session {session_id}")
@@ -5701,6 +5747,8 @@ async def websocket_endpoint(websocket: WebSocket, token: str = Query(None), ses
                 break
     finally:
         await access_client.aclose()
+        if callback.trial_usage:
+            callback.trial_usage.close()
         if heartbeat_task: heartbeat_task.cancel()
         if welcome_readiness_task: welcome_readiness_task.cancel()
         callback.is_connected = False
