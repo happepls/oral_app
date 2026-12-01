@@ -172,7 +172,7 @@ jobs:
           type=sha,prefix=
 
     - name: Build and push client
-      # The production release builds master’s client after its scoring backends pass.
+      # The production release builds master's client after the backend rollout.
       if: github.ref != 'refs/heads/master'
       uses: docker/build-push-action@v5
       with:
@@ -236,6 +236,17 @@ jobs:
         context: ./api-gateway
         push: true
         tags: ${{ steps.meta-api-gateway.outputs.tags }}
+        labels: ${{ steps.meta-api-gateway.outputs.labels }}
+
+    - name: Build and push guaji-1 gateway with Docker DNS
+      if: github.ref == 'refs/heads/master'
+      uses: docker/build-push-action@v5
+      with:
+        context: ./api-gateway
+        build-args: NGINX_CONFIG=nginx.conf
+        platforms: linux/amd64
+        push: true
+        tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}/api-gateway:guaji-${{ github.sha }}
         labels: ${{ steps.meta-api-gateway.outputs.labels }}
 
     - name: Build and push developer-api-service

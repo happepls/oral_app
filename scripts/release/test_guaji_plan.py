@@ -34,8 +34,9 @@ class PlanTests(unittest.TestCase):
     def test_commit_gates_and_compose_to_ghcr_names(self):
         self.assertEqual(COMMIT, self.plan['commit'])
         self.assertEqual(self.gh.gates.return_value, self.plan['gates'])
-        self.assertEqual({'user-service', 'workflow-service', 'ai-omni-service'},
-                         set(self.plan['images']))
+        self.assertEqual(set(release.image_packages('backend')), set(self.plan['images']))
+        self.assertNotIn('client-app', self.plan['images'])
+        self.resolve.assert_any_call('api-gateway', COMMIT, 'test', reference='guaji-' + COMMIT)
         client_plan = release.make_plan(self.gh, 'test', COMMIT, 'client')
         self.assertEqual('ghcr.io/happepls/oral_app/client@' + DIGEST, client_plan['images']['client-app'])
         self.resolve.assert_any_call('client', COMMIT, 'test', reference='guaji-' + COMMIT)
@@ -84,6 +85,15 @@ class PlanTests(unittest.TestCase):
                                      'GITHUB_EVENT_NAME': 'workflow_dispatch'}, capture_output=True, text=True)
         self.assertNotEqual(0, result.returncode)
         self.assertIn('invalid_workflow_context', result.stderr)
+
+    def test_dispatch_rejects_master_advance_before_planning_or_approval(self):
+        env = {**os.environ, 'GITHUB_REPOSITORY': release.REPO, 'GITHUB_REF': 'refs/heads/master',
+               'GITHUB_EVENT_NAME': 'workflow_dispatch', 'GITHUB_SHA': 'e' * 40, 'EXPECTED_SHA': COMMIT}
+        for action in ('create', 'verify'):
+            result = subprocess.run(['python3', str(ROOT / 'scripts/release/guaji_plan.py'), action, '--phase', 'client'],
+                                    env=env, capture_output=True, text=True)
+            self.assertNotEqual(0, result.returncode)
+            self.assertIn('master_advanced_before_dispatch', result.stderr)
 
 
 if __name__ == '__main__':
