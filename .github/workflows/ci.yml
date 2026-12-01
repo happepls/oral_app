@@ -89,6 +89,7 @@ jobs:
 
     - name: Run unit tests
       run: |
+        python3 -m unittest discover -s scripts/guaji-backup -p 'test_*.py'
         npm test
         node --test quality/tests/ci-scope.test.mjs
         cd client && npm test -- --watchAll=false --passWithNoTests
