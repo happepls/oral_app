@@ -3,6 +3,10 @@
 
 services:
   ai-omni-service:
+    # Both local realtime and Recall TTS use the Beijing credential from the root .env.
+    environment:
+      DASHSCOPE_WS_URL: wss://dashscope.aliyuncs.com/api-ws/v1/realtime
+      DASHSCOPE_HTTP_BASE: https://dashscope.aliyuncs.com
     # Local Docker DNS forwarding can fail while these resolvers remain
     # reachable. Docker still resolves service names on its internal network.
     dns:

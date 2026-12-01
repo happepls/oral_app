@@ -2,7 +2,7 @@
 
 ## 打开本地真人场景
 
-先确认本机的普通 GuaJi 开发环境及登录可用。以下命令在仓库根目录运行。实验 Compose 文件按需加载，Audio 服务仅监听容器内网。两个实时模型默认使用北京接入点和根目录环境中的对应密钥。切换地域时，设置 `GUAJI_TRIAL_PROVIDER_WS_URL`，并按现有 DashScope 配置提供同地域的凭据。
+先确认本机的普通 GuaJi 开发环境及登录可用。以下命令在仓库根目录运行。实验 Compose 文件按需加载，Audio 服务仅监听容器内网。Mac 上的 Audio、Omni 和 Recall 试听均使用北京端点，密钥来自根目录环境中的 `QWEN3_OMNI_API_KEY`。guaji-1 的新加坡配置见[生产发布说明](../../docs/guaji-1-release.md)。
 
 ```bash
 (cd client && npm run build)

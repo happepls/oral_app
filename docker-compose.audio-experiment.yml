@@ -38,8 +38,9 @@ services:
     ports: !override []
     environment:
       AUDIO_FLASH_ADAPTER: "true"
-      DASHSCOPE_WS_URL: ${GUAJI_TRIAL_PROVIDER_WS_URL:-wss://dashscope.aliyuncs.com/api-ws/v1/realtime}
-      AUDIO_FLASH_PROVIDER_WS_URL: ${GUAJI_TRIAL_PROVIDER_WS_URL:-wss://dashscope.aliyuncs.com/api-ws/v1/realtime}
+      DASHSCOPE_WS_URL: wss://dashscope.aliyuncs.com/api-ws/v1/realtime
+      DASHSCOPE_HTTP_BASE: https://dashscope.aliyuncs.com
+      AUDIO_FLASH_PROVIDER_WS_URL: wss://dashscope.aliyuncs.com/api-ws/v1/realtime
       AUDIO_TRIAL_EVENTS_PATH: /trial/events.jsonl
     dns: [223.5.5.5, 119.29.29.29]
     volumes:
@@ -50,7 +51,6 @@ services:
 
   ai-omni-service:
     environment:
-      DASHSCOPE_WS_URL: ${GUAJI_TRIAL_PROVIDER_WS_URL:-wss://dashscope.aliyuncs.com/api-ws/v1/realtime}
       AUDIO_TRIAL_EVENTS_PATH: /trial/events.jsonl
     volumes:
       - audio-trial-data:/trial

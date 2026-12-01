@@ -5,7 +5,7 @@
 > 请勿直接修改此文件！
 > 修改请前往: `core-rules.md`
 >
-> 最后同步时间: 2026-11-05 22:35:09
+> 最后同步时间: 2026-12-01 15:56:25
 > 同步脚本: `sync-core-rules.py`
 
 ---
@@ -71,6 +71,8 @@ docker compose logs ai-omni-service | grep -i "proficiency\|task_completed"
 - 默认浅色；`tailwind.config.js` 为 class dark mode，`client/public/index.html` 禁止硬编码 `class="dark"`。
 
 ## AI、音频与评分
+
+- DashScope 按环境绑定地域：本地 Mac / Colima 使用北京端点和北京密钥；`guaji-1` 生产使用新加坡端点和同一新加坡工作空间的密钥。Audio、Omni 和 Recall TTS 均遵守此约定，模型回退也须留在本环境地域。生产 Audio 端点和验收步骤见 `docs/guaji-1-release.md`。
 
 - 真人场景主链路只在积累 3–4 个完整“用户回答 + AI 回复”轮次后调用 Qwen `/proficiency-scoring/batch-evaluate`；第 3 轮证据不足延至第 4 轮，`recall`、`daily_qa`、`tour`、`magic_repetition` 禁止进入评分。
 - 窗口质量到 delta 的映射由服务端执行并硬限制为 `0–3`，单次进度增长不得超过 33%；普通问候、离题、重复、错误窗口不得产生正向 delta，Qwen 失败返回 pending 且禁止规则 fallback 加分。

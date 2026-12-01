@@ -6634,8 +6634,8 @@ async def text_to_speech(payload: dict = Body(...)):
                 text=text,
                 voice=voice,
             )
-            if not response or response.status_code != 200:
-                raise RuntimeError(f"TTS API error: {getattr(response, 'status_code', 'unknown')}")
+            if response is None or response.status_code != 200:
+                raise RuntimeError(f"TTS provider status {getattr(response, 'status_code', 'unknown')}")
             audio_url = response.output.get("audio", {}).get("url")
             if not audio_url:
                 raise RuntimeError("No audio URL in response")

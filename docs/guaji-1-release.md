@@ -12,6 +12,23 @@ production 环境保存 `GUAJI_SSH_HOST`、`GUAJI_SSH_USER`、专用 `GUAJI_SSH_
 
 如果切换失败，程序恢复原 Compose，重启本次已切换的服务并核对镜像 ID。人工回退时，在主机的 `release-history/` 找到该次发布对应的 `.json` 镜像记录与同名私有 `.yaml` 配置快照。核对其后的发布，按需恢复受影响服务的 image 和挂载，以原 Compose 参数执行 `up -d --no-deps --no-build --pull never --wait <service>`。回退网关后重载前端 nginx，复验公网健康接口和业务。
 
+## 实时口语的 DashScope 地域与 Audio 主备发布
+
+guaji-1 的生产调用使用新加坡端点和对应工作空间的密钥。Audio 的服务端配置为：
+
+```ini
+AUDIO_FLASH_ADAPTER=true
+AUDIO_FLASH_PROVIDER_WS_URL=wss://ws-apadg96g31j9nnwh.ap-southeast-1.maas.aliyuncs.com/api-ws/v1/realtime
+```
+
+将工作空间配套密钥经 guaji-1 的 `providers.env` 注入 Audio 容器的 `DASHSCOPE_API_KEY`。适配器建连时追加 `?model=qwen-audio-3.1-realtime-flash`，音色为 `longanqian_v3.1`。Omni 备用服务使用同地域的 `DASHSCOPE_WS_URL` 与配套密钥，Recall 试听独立使用新加坡的 `DASHSCOPE_HTTP_BASE` 与配套密钥。Mac 的实验配置仅供本地使用。[阿里云 WebSocket 接入说明](https://help.aliyun.com/zh/model-studio/audio-realtime-websocket-access)
+
+观察期结束后的发布步骤：
+
+1. 核对自动分组样本、每会话模型成本、打断延迟和已成熟的留存。用生产候选配置分别验证新加坡 Audio 和 Omni 的真实语音回复，并验证 Recall HTTP 试听返回可播放音频。鉴权失败时先核对工作空间、密钥和模型访问权限。
+2. 通过 PR 为生产 Compose 增加内网 Audio 实例，将其纳入受限发布入口、镜像摘要计划和健康检查。comms 的 `AUDIO_FLASH_WS_URL` 指向该实例的 `/stream`。为现有固定 10% 的分流增加可配置比例和 0% 回滚档，生产关闭手动选组。
+3. 合并并通过检查后，按 production 环境审批发布。先在新加坡小流量验证，受控提升至 100% 真人场景。演练两种故障：Audio 就绪前失败应只切一次 Omni，且录音只发送一次；就绪后断开沿客户端重连路径恢复，检查无重复录音、扣额或评分。当前实现的自动回退覆盖就绪前，持续性故障可将新会话流量调回 0%。
+
 ## 腾讯云 CLI
 
 guaji-1 的 `ubuntu` 用户使用 `~/.local/bin/tccli`，独立 Python 环境位于 `~/.local/share/guaji-tccli`。地域为新加坡 `ap-singapore`。在自己的终端运行以下命令，交互填写专用 CAM 身份的 SecretId 和 SecretKey，保留该地域。凭据保存在 `ubuntu` 的私有配置目录。
