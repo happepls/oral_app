@@ -114,14 +114,19 @@ class ReportTests(unittest.TestCase):
 
 
 class ProducerTests(unittest.TestCase):
-    def test_local_opt_in_and_real_provider_done_to_report(self):
+    def test_trial_usage_to_stdout_and_optional_local_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp, "events.jsonl")
             query = dict(trial_session_key=str(uuid.uuid4()), trial_participant_key="a" * 64,
                          trial_variant="audio", trial_assignment="auto")
             args = query, report.MODELS["audio"], "wss://ws.ap-southeast-1.maas.aliyuncs.com/api-ws/v1/realtime"
             with patch.dict(os.environ, {"AUDIO_TRIAL_EVENTS_PATH": ""}):
-                self.assertIsNone(TrialUsage.from_query(*args))
+                self.assertIsNone(TrialUsage.from_query({}, *args[1:]))
+                with self.assertLogs(TrialUsage.__module__, level="INFO") as logs:
+                    TrialUsage.from_query(*args).record({"id": "private-provider-id"})
+                row, = report.parse_rows(logs.output, {})
+                self.assertEqual(("usage", "singapore"), (row["event"], row["region"]))
+                self.assertNotIn("private-provider-id", logs.output[0])
             with patch.dict(os.environ, {"AUDIO_TRIAL_EVENTS_PATH": str(path)}):
                 writer = TrialUsage.from_query(*args)
                 writer.start("private-provider-id")

@@ -15,12 +15,13 @@ SHA = re.compile(r'^[0-9a-f]{40}$')
 BACKENDS = (
     "user-service", "history-analytics-service", "media-processing-service",
     "conversation-service", "workflow-service", "ai-omni-service",
-    "comms-service", "developer-api-service", "api-gateway",
+    "ai-audio-flash-service", "comms-service", "developer-api-service", "api-gateway",
 )
 
 
 def image_packages(phase):
     result = {service: service for service in BACKENDS}
+    result["ai-audio-flash-service"] = "ai-omni-service"
     if phase == "client":
         result["client-app"] = "client"
     return result

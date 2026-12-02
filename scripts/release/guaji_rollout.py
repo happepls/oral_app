@@ -17,6 +17,9 @@ from release_gates import BACKENDS, GitHub, ReleaseError, host_files, image_pack
 CLIENT = "client-app"
 SERVICES = (*BACKENDS, CLIENT)
 IMAGE_ROOT = "ghcr.io/happepls/oral_app/"
+AUDIO = "ai-audio-flash-service"
+SG_HOST = "ws-apadg96g31j9nnwh.ap-southeast-1.maas.aliyuncs.com"
+SG_WS = f"wss://{SG_HOST}/api-ws/v1/realtime"
 DOCKER = ["sudo", "-n", "docker"]
 NGINX_CONFIG = "/etc/nginx/nginx.conf"
 CLIENT_LEGACY_MOUNT = "./source/client/client.nginx.conf:/etc/nginx/nginx.conf:ro"
@@ -30,9 +33,43 @@ def validate(plan):
     if not re.fullmatch("[0-9a-f]{40}", plan["commit"]) or set(plan["images"]) != set(image_packages(plan["phase"])):
         raise ValueError("invalid release identity or service set")
     for service, ref in plan["images"].items():
-        image = "client" if service == CLIENT else service
+        image = image_packages(plan["phase"])[service]
         if not re.fullmatch(re.escape(IMAGE_ROOT + image) + r"@sha256:[0-9a-f]{64}", ref):
             raise ValueError("expected a service-specific image digest")
+    if plan["images"][AUDIO] != plan["images"]["ai-omni-service"]:
+        raise ValueError("Audio and Omni must share the approved adapter image")
+
+
+def add_audio_service(source, ref):
+    """Bootstrap the companion in the private host file only within an approved rollout."""
+    if source.count("\nservices:\n") + int(source.startswith("services:\n")) != 1:
+        raise ValueError("unexpected Compose services layout")
+    service = (f"  {AUDIO}:\n    image: {ref}\n    extends: ai-omni-service\n"
+               f'    environment:\n      AUDIO_FLASH_ADAPTER: "true"\n      AUDIO_FLASH_PROVIDER_WS_URL: "{SG_WS}"\n')
+    updated = re.sub(r"^services:\n", lambda m: m.group() + service, source, count=1, flags=re.M)
+    pattern = r"(^  comms-service:\n(?:    [^\n]*\n|\s*\n)*?    environment:\n)"
+    env = ('      AUDIO_FLASH_WS_URL: "ws://ai-audio-flash-service:8082/stream"\n'
+           '      AUDIO_FLASH_ALLOW_OVERRIDE: "false"\n'
+           '      AUDIO_FLASH_PERCENT: "${GUAJI_AUDIO_PERCENT:-10}"\n')
+    updated, count = re.subn(pattern, lambda m: m.group() + env, updated, count=1, flags=re.M)
+    if count != 1:
+        raise ValueError("unexpected comms environment layout")
+    return updated
+
+
+def check_audio_config(services):
+    env = services[AUDIO]["environment"]
+    omni = services["ai-omni-service"]["environment"]
+    comms = services["comms-service"]["environment"]
+    if (env.get("AUDIO_FLASH_ADAPTER") != "true" or env.get("AUDIO_FLASH_PROVIDER_WS_URL") != SG_WS
+            or not env.get("DASHSCOPE_API_KEY") or services[AUDIO].get("ports")
+            or omni.get("AUDIO_FLASH_ADAPTER", "false") != "false" or omni.get("DASHSCOPE_WS_URL") != SG_WS
+            or omni.get("DASHSCOPE_HTTP_BASE", "").rstrip("/") != f"https://{SG_HOST}"
+            or env["DASHSCOPE_API_KEY"] != omni.get("DASHSCOPE_API_KEY")
+            or comms.get("AUDIO_FLASH_WS_URL") != "ws://ai-audio-flash-service:8082/stream"
+            or comms.get("AUDIO_FLASH_ALLOW_OVERRIDE") != "false"
+            or not re.fullmatch(r"100|[1-9]?[0-9]", comms.get("AUDIO_FLASH_PERCENT", ""))):
+        raise RuntimeError("invalid Singapore Audio rollout configuration")
 
 
 def pin_images(source, refs):
@@ -131,8 +168,10 @@ def rollout(plan, phase, actor, token, check_attempt):
     selected = BACKENDS if phase == "backend" else (CLIENT,)
     app = Path("compose.app.yaml")
     original = app.read_text()
-    candidate = pin_images(original, {s: refs[s] for s in selected})
     config = json.loads(output(*COMPOSE, "config", "--format", "json"))["services"]
+    bootstrap = phase == "backend" and AUDIO not in config
+    source = add_audio_service(original, refs[AUDIO]) if bootstrap else original
+    candidate = pin_images(source, {s: refs[s] for s in selected})
     if phase == "client":
         for service in BACKENDS:
             if config[service]["image"] != refs[service] or running(service) != [image_id(refs[service]), "running", "healthy"]:
@@ -140,6 +179,9 @@ def rollout(plan, phase, actor, token, check_attempt):
 
     previous = {}
     for service in selected:
+        if bootstrap and service == AUDIO:
+            previous[service] = None
+            continue
         ref = config[service]["image"]
         actual = running(service)[0]
         if image_id(ref) != actual:
@@ -186,6 +228,7 @@ def rollout(plan, phase, actor, token, check_attempt):
     started = []
     try:
         effective = json.loads(output(*COMPOSE, "config", "--format", "json"))["services"]
+        check_audio_config(effective)
         for service in selected:
             if effective[service]["image"] != refs[service]:
                 raise RuntimeError("production Compose overrides approved image")
@@ -208,9 +251,15 @@ def rollout(plan, phase, actor, token, check_attempt):
                         "https://guajiguaji.top/api/users/health"], check=True)
         check_candidate()
     except BaseException:
-        atomic_write(app, original)
+        try:
+            if bootstrap and AUDIO in started:
+                started.remove(AUDIO)
+                subprocess.run([*COMPOSE, "rm", "--stop", "--force", AUDIO], check=True)
+        finally:
+            atomic_write(app, original)
+            if started:
+                subprocess.run([*up, *started], check=True)
         if started:
-            subprocess.run([*up, *started], check=True)
             for service in started:
                 if running(service) != [previous[service]["id"], "running", "healthy"]:
                     raise RuntimeError("rollback requires operator verification")

@@ -34,3 +34,11 @@ test('only configured normal first-party scenes accept server-enabled overrides'
   assert.equal(selectAudioTrial({ ...opts, scenario: '' }, manual), null);
   assert.equal(selectAudioTrial({ ...opts, claims: { ...opts.claims, client_id: 'partner' } }, manual), null);
 });
+
+test('production rollout supports promotion and immediate rollback for new scenes', () => {
+  for (const [percent, variant] of [['0', 'omni'], ['100', 'audio'], ['101', 'omni'], ['bad', 'omni']]) {
+    const result = selectAudioTrial({ ...opts, requested: 'audio' }, { ...env, AUDIO_FLASH_PERCENT: percent });
+    assert.equal(result.variant, variant);
+    assert.equal(result.assignment, 'auto');
+  }
+});

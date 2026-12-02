@@ -1,4 +1,4 @@
-"""Opt-in scalar usage telemetry for eligible local realtime trial connections."""
+"""Scalar usage telemetry for authenticated trial connections, with an optional file sink."""
 import datetime as dt
 import json
 import logging
@@ -43,8 +43,6 @@ def counts(usage, direction):
 class TrialUsage:
     @classmethod
     def from_query(cls, query, model, ws_url):
-        if not os.environ.get("AUDIO_TRIAL_EVENTS_PATH"):
-            return None
         participant = query.get("trial_participant_key", "")
         variant = query.get("trial_variant")
         assignment = query.get("trial_assignment")

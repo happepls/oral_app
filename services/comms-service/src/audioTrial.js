@@ -16,7 +16,10 @@ function selectAudioTrial({ claims, scenario, mode, requested }, env = process.e
   const digest = createHmac('sha256', env.JWT_SECRET).update('audio-flash-trial:v1:').update(String(claims.id)).digest();
   const allowOverride = env.AUDIO_FLASH_ALLOW_OVERRIDE === 'true';
   const manual = allowOverride && ['audio', 'omni'].includes(requested);
-  const variant = manual ? requested : (digest.readUInt32BE() % 100 < 10 ? 'audio' : 'omni');
+  const percent = env.AUDIO_FLASH_PERCENT ?? '10';
+  // A malformed rollout setting must keep new sessions on the known provider.
+  const threshold = /^(?:100|[1-9]?[0-9])$/.test(percent) ? Number(percent) : 0;
+  const variant = manual ? requested : (digest.readUInt32BE() % 100 < threshold ? 'audio' : 'omni');
   return { variant, assignment: manual ? 'manual' : 'auto', allowOverride, participantKey: digest.toString('hex'), sessionKey: randomUUID() };
 }
 
