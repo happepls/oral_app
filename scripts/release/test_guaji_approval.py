@@ -22,11 +22,13 @@ class ApprovalTests(unittest.TestCase):
     def setUp(self):
         repo = {'id': 73, 'full_name': approval.REPO}
         self.commit = 'a' * 40
+        self.attempt = '2'
         self.run = dict(id=34, run_attempt=2, event='workflow_dispatch', head_sha=self.commit,
                         head_branch='master', head_repository=repo.copy(), repository=repo.copy(),
                         display_title='guaji-1 backend ', path='.github/workflows/deploy.yml',
                         status='in_progress', actor={'login': 'operator'})
-        job = dict(run_id=34, head_sha=self.commit, run_attempt=1, name='plan', status='completed', conclusion='success')
+        job = dict(run_id=34, head_sha=self.commit, run_attempt=1, name='plan', status='completed', conclusion='success',
+                   started_at='2026-12-02T04:24:28Z', completed_at='2026-12-02T04:24:40Z')
         self.jobs = [job, dict(job, name='deploy', run_attempt=2, status='in_progress', conclusion=None)]
         self.reviews = [{'state': 'approved', 'user': {'login': 'reviewer'}, 'environments': [{'name': 'production'}]}]
         self.plan = {'commit': self.commit, 'phase': 'backend', 'gates': {k: [1, 2] for k in approval.REQUIRED},
@@ -51,6 +53,11 @@ class ApprovalTests(unittest.TestCase):
             return self.run
         if path == 'actions/runs/34/approvals':
             return self.reviews
+        if path in ('actions/runs/34/attempts/2', 'actions/runs/34/attempts/3'):
+            number = int(path.rsplit('/', 1)[1])
+            return dict(self.run, run_attempt=number, run_started_at={
+                2: '2026-12-02T04:43:47Z', 3: '2026-12-02T04:48:30Z',
+            }[number])
         if path == 'actions/runs/34/jobs?filter=all&per_page=100&page=1':
             return {'jobs': self.jobs}
         if path.startswith('actions/runs/34/artifacts?name='):
@@ -59,20 +66,47 @@ class ApprovalTests(unittest.TestCase):
 
     def obtain(self, artifact='release-plan-1'):
         with patch.object(approval, 'ApprovalAPI', return_value=self.gh):
-            return approval.obtain_plan('test', '34', '2', artifact, 'backend')
+            return approval.obtain_plan('test', '34', self.attempt, artifact, 'backend')
 
     def test_deploy_only_rerun_accepts_previous_producer(self):
         self.assertEqual((self.plan, 'operator'), self.obtain())
         self.gh.download.assert_called_once_with(51)
 
     def test_full_rerun_accepts_only_new_plan(self):
-        self.jobs.append(dict(self.jobs[0], run_attempt=2))
+        self.jobs.append(dict(self.jobs[0], run_attempt=2, started_at='2026-12-02T04:44:00Z',
+                              completed_at='2026-12-02T04:44:16Z'))
         with self.assertRaisesRegex(approval.ReleaseError, 'wrong_plan_attempt'):
             self.obtain()
         self.meta['name'] = 'release-plan-2'
         self.assertEqual((self.plan, 'operator'), self.obtain('release-plan-2'))
         self.jobs[-1]['conclusion'] = 'failure'
         with self.assertRaisesRegex(approval.ReleaseError, 'producer_not_successful'):
+            self.obtain()
+
+    def test_partial_reruns_copy_the_original_plan_execution(self):
+        self.attempt = '3'
+        self.run['run_attempt'] = 3
+        self.jobs[1]['run_attempt'] = 3
+        self.jobs.extend(dict(self.jobs[0], id=100 + number, run_attempt=number) for number in (2, 3))
+        self.assertEqual((self.plan, 'operator'), self.obtain())
+        with patch.object(approval, 'ApprovalAPI', return_value=self.gh):
+            approval.check_active_attempt('test', '34', '3', 'release-plan-1')
+        with self.assertRaisesRegex(approval.ReleaseError, 'wrong_plan_attempt'):
+            self.obtain('release-plan-3')
+        self.jobs[0]['completed_at'] = '2026-12-02T04:24:35Z'
+        with self.assertRaisesRegex(approval.ReleaseError, 'plan_execution_mismatch'):
+            self.obtain()
+
+    def test_partial_rerun_after_a_full_rerun_uses_its_newer_plan(self):
+        self.attempt = '3'
+        self.run['run_attempt'] = 3
+        self.jobs[1]['run_attempt'] = 3
+        fresh = dict(self.jobs[0], run_attempt=2, started_at='2026-12-02T04:44:00Z',
+                     completed_at='2026-12-02T04:44:16Z')
+        self.jobs.extend([fresh, dict(fresh, run_attempt=3)])
+        self.meta['name'] = 'release-plan-2'
+        self.assertEqual((self.plan, 'operator'), self.obtain('release-plan-2'))
+        with self.assertRaisesRegex(approval.ReleaseError, 'wrong_plan_attempt'):
             self.obtain()
 
     def test_only_matching_active_master_dispatch_and_phase(self):

@@ -1,4 +1,5 @@
 """Read a protected release plan directly from its active GitHub Actions run."""
+from datetime import datetime
 import hashlib
 import io
 import json
@@ -73,11 +74,26 @@ def plan_job(gh, run, attempt):
     require(len(deploys) == 1 and deploys[0]['status'] == 'in_progress', 'deploy_job_not_active')
     plans = [j for j in jobs if j['name'] == 'plan' and 0 < j['run_attempt'] <= attempt]
     require(plans, 'plan_producer_missing')
-    latest = max(j['run_attempt'] for j in plans)
-    producers = [j for j in plans if j['run_attempt'] == latest]
-    require(len(producers) == 1 and producers[0]['status'] == 'completed'
-            and producers[0]['conclusion'] == 'success', 'plan_producer_not_successful')
-    return latest
+    plans.sort(key=lambda job: job['run_attempt'], reverse=True)
+    require(len({job['run_attempt'] for job in plans}) == len(plans), 'ambiguous_plan_jobs')
+    # GitHub copies successful jobs into partial reruns with a new job ID and
+    # attempt number, but preserves their original execution times.
+    latest = plans[0]
+    for job in plans:
+        require(job['status'] == 'completed' and job['conclusion'] == 'success',
+                'plan_producer_not_successful')
+        require((job['started_at'], job['completed_at']) == (latest['started_at'], latest['completed_at']),
+                'plan_execution_mismatch')
+        number = job['run_attempt']
+        if number == 1:
+            return number
+        metadata = gh.get(f"actions/runs/{run['id']}/attempts/{number}")
+        require(metadata['id'] == run['id'] and metadata['head_sha'] == run['head_sha']
+                and metadata['run_attempt'] == number, 'plan_attempt_mismatch')
+        if (datetime.fromisoformat(job['started_at'].replace('Z', '+00:00')) >=
+                datetime.fromisoformat(metadata['run_started_at'].replace('Z', '+00:00'))):
+            return number
+    raise ReleaseError('plan_producer_missing')
 
 
 def check_active_attempt(token, run_id, attempt, artifact):
