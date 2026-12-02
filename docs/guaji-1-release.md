@@ -10,6 +10,8 @@ Actions 在 CI 构建镜像。主机从 GHCR 按摘要拉取，检查提交标�
 
 production 环境保存 `GUAJI_SSH_HOST`、`GUAJI_SSH_USER`、专用 `GUAJI_SSH_KEY` 与已核对主机指纹的 `GUAJI_SSH_KNOWN_HOSTS`。在主机将 `scripts/release/guaji-release-entry.sh` 安装为 root 拥有的 `/usr/local/lib/guaji-release-entry`（0755）。Actions 公钥在 SSH 用户的 `authorized_keys` 使用 `restrict,command="/usr/local/lib/guaji-release-entry"`。原 `guaji-release` 命令使用 `/usr/local/lib/guaji-release/`，新的 `guaji-app-release` 使用 `/usr/local/lib/guaji-app-release/`。两个目录均由 root 拥有，各自保存对应版本的 `guaji_rollout.py`、`guaji_approval.py`、`release_gates.py`。更新主机脚本时须核对仓库版本。入口只接受受限发布命令，主机从 GitHub 验证活动任务、审批与清单，并核对三个脚本摘要。
 
+仅重跑失败任务时，Actions 可能在新尝试里列出上次已成功的 plan。主机按实际执行时间定位生成清单的尝试，部署核验仍使用当前运行及其审批。如果遇到 `wrong_plan_attempt`，可对同一 master SHA 新建 backend 运行，填写 `expected_sha` 并关闭 dry run。批准前核对新工件的提交、镜像及脚本摘要，取消已被替代且仍等待审批的旧运行，避免占用发布队列。
+
 如果切换失败，程序恢复原 Compose，重启本次已切换的服务并核对镜像 ID。人工回退时，在主机的 `release-history/` 找到该次发布对应的 `.json` 镜像记录与同名私有 `.yaml` 配置快照。核对其后的发布，按需恢复受影响服务的 image 和挂载，以原 Compose 参数执行 `up -d --no-deps --no-build --pull never --wait <service>`。回退网关后重载前端 nginx，复验公网健康接口和业务。
 
 ## 实时口语的 DashScope 地域与 Audio 主备发布
