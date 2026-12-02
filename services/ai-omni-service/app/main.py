@@ -1134,6 +1134,9 @@ async def _apply_task_completion(callback, confirm_data, confirm_task_id):
     callback.task_history_cutoff = 0
     callback.current_turn_id = None
     callback.just_switched_task = bool(next_task_obj)
+    if isinstance(callback.conversation, AudioFlashConversation):
+        # session.updated after a history clear must not also trigger a welcome.
+        callback.welcome_sent = True
     callback._clear_dashscope_items(reason="TASK_SWITCH[user_confirmed]")
     callback._update_session_prompt()
 
@@ -1146,18 +1149,19 @@ async def _apply_task_completion(callback, confirm_data, confirm_task_id):
             or 'the target language'
         )
         if _next_task_for_directive:
-            callback.conversation.send_raw(json.dumps({
-                "type": "response.create",
-                "response": {
-                    "modalities": ["text", "audio"],
-                    "instructions": (
-                        f"The previous sub-task is COMPLETED. You are now starting the new sub-task: "
-                        f"\"{_next_task_for_directive}\". Greet briefly in {_target_lang_directive} and invite "
-                        f"the student to start this new sub-task immediately. Do NOT reference the previous sub-task. "
-                        f"Do NOT say \"task complete\" or \"let's move on\" — just start the new sub-task naturally."
-                    )
-                }
-            }))
+            instructions = (
+                f"The previous sub-task is COMPLETED. You are now starting the new sub-task: "
+                f"\"{_next_task_for_directive}\". Greet briefly in {_target_lang_directive} and invite "
+                f"the student to start this new sub-task immediately. Do NOT reference the previous sub-task. "
+                f"Do NOT say \"task complete\" or \"let's move on\" — just start the new sub-task naturally."
+            )
+            if isinstance(callback.conversation, AudioFlashConversation):
+                callback.conversation.create_tutor_intro(instructions)
+            else:
+                callback.conversation.send_raw(json.dumps({
+                    "type": "response.create",
+                    "response": {"modalities": ["text", "audio"], "instructions": instructions},
+                }))
             logger.info(f"[TASK_CONFIRM] Switched to next task: {_next_task_for_directive[:60]}")
         else:
             logger.info("[TASK_CONFIRM] No more tasks — scenario may be complete")
@@ -3846,9 +3850,16 @@ class WebSocketCallback(OmniRealtimeCallback):
                 or not self.is_connected or not self.session_ready
                 or not self.session_configured or not self.client_session_started):
             return
+        if isinstance(self.conversation, AudioFlashConversation):
+            task = (self.user_context.get("active_goal") or {}).get("current_task") or {}
+            if (session_phases.get(self.phase_key, {}).get("phase") != "magic_repetition"
+                    and task.get("id") and type(task.get("scoring_generation")) is int
+                    and task["scoring_generation"] >= 0 and int(task.get("score") or 0) >= 9):
+                # On reconnect, persisted completion will introduce the next task.
+                return
         self.welcome_sent = True
         try:
-            create = (self.conversation.create_welcome_response if isinstance(self.conversation, AudioFlashConversation)
+            create = (self.conversation.create_tutor_intro if isinstance(self.conversation, AudioFlashConversation)
                       else self.conversation.create_response)
             create(instructions=(
                 "Start the current session now, following the configured role and task. "

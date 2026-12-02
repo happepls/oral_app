@@ -2,6 +2,7 @@
 import json
 import threading
 from urllib.parse import urlencode
+from uuid import uuid4
 
 from websockets.exceptions import ConnectionClosed
 from websockets.sync.client import connect
@@ -9,7 +10,7 @@ from websockets.sync.client import connect
 
 MODEL = "qwen-audio-3.1-realtime-flash"
 VOICE = "longanqian_v3.1"
-_OPENING_ITEM = "guaji-session-opening"
+_TUTOR_CUE_PREFIX = "guaji-cue-"
 
 
 class AudioFlashConversation:
@@ -23,7 +24,9 @@ class AudioFlashConversation:
         self._base_prompt = ""
         self._first_update = True
         self._temporary_prompt = False
-        self._opening_pending = False
+        # Updated only by the provider event reader, in wire order.
+        self._acknowledged_cue = None
+        self._response_cues = {}
 
     def connect(self):
         # Called in the app's connection worker, as is the Omni SDK.
@@ -62,14 +65,18 @@ class AudioFlashConversation:
                             and error.get("param") == "response.cancel"
                             and error.get("message") == "Conversation has no active response."):
                         continue
-                # The provider requires a user-role item for an opening. Keep
-                # this application control outside history, scoring and ASR.
-                if (event["type"] == "conversation.item.created"
-                        and (event.get("item") or {}).get("id") == _OPENING_ITEM):
+                item_id = (event.get("item") or {}).get("id") or ""
+                if event["type"] == "conversation.item.created" and item_id.startswith(_TUTOR_CUE_PREFIX):
+                    self._acknowledged_cue = item_id
                     continue
-                if event["type"] == "response.done" and self._opening_pending:
-                    self._send({"type": "conversation.item.delete", "item_id": _OPENING_ITEM})
-                    self._opening_pending = False
+                rid = (event.get("response") or {}).get("id")
+                if event["type"] == "response.created" and rid and self._acknowledged_cue:
+                    self._response_cues[rid] = self._acknowledged_cue
+                    self._acknowledged_cue = None
+                if event["type"] == "response.done":
+                    cue = self._response_cues.pop(rid, None)
+                    if cue:
+                        self._send({"type": "conversation.item.delete", "item_id": cue})
                 self.callback.on_event(event)
         except (ConnectionClosed, OSError, ValueError):
             # The close callback drives reconnection without logging provider payloads.
@@ -111,15 +118,14 @@ class AudioFlashConversation:
     def create_response(self, instructions=None):
         self._create_response({"instructions": instructions})
 
-    def create_welcome_response(self, instructions):
-        # Beijing rejects response.create before the first user item, even
-        # with a system item. An explicit application cue carries no speech.
+    def create_tutor_intro(self, instructions):
+        # Both a new session and a cleared subtask have no learner item.
+        # This provider-only cue authorizes the intro without inventing speech.
         with self._lock:
             self._send({"type": "conversation.item.create", "item": {
-                "id": _OPENING_ITEM, "type": "message", "role": "user",
-                "content": [{"type": "input_text", "text": "[Application event: lesson opened.]"}],
+                "id": _TUTOR_CUE_PREFIX + uuid4().hex[:22], "type": "message", "role": "user",
+                "content": [{"type": "input_text", "text": "[Application event: introduce the current task.]"}],
             }})
-            self._opening_pending = True
             self.create_response(instructions)
 
     def send_raw(self, payload):

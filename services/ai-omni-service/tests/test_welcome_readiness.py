@@ -48,10 +48,18 @@ class WelcomeReadinessTests(unittest.IsolatedAsyncioTestCase):
             callback.session_ready = callback.session_configured = True
             for _ in range(2):
                 callback.start_client_session({"welcomeMuted": muted})
-            self.assertEqual(callback.conversation.create_welcome_response.call_count, count)
+            self.assertEqual(callback.conversation.create_tutor_intro.call_count, count)
             callback.conversation.create_response.assert_not_called()
             self.assertEqual(callback.messages, history)
             self.assertIsNone(callback.pending_scoring_input)
+
+    async def test_flash_restored_earned_task_does_not_open_before_switch(self):
+        callback = self.callback()
+        callback.conversation = Mock(spec=omni.AudioFlashConversation)
+        callback.user_context["active_goal"] = {"current_task": {"id": 42, "score": 9, "scoring_generation": 3}}
+        callback.session_ready = callback.session_configured = True
+        callback.start_client_session({"welcomeMuted": False})
+        callback.conversation.create_tutor_intro.assert_not_called()
 
     async def test_flash_reports_business_connection_only_after_provider_accepts_configuration(self):
         callback = self.callback()

@@ -81,12 +81,14 @@ def test_provider_only_welcome_and_late_verified_transcript():
     callback = Mock()
     conversation = audio_flash.AudioFlashConversation(callback=callback, url="wss://example.invalid", api_key="unit")
     socket = conversation._ws = MagicMock()
-    conversation.create_welcome_response("Greet the learner.")
+    conversation.create_tutor_intro("Greet the learner.")
     events = [json.loads(call.args[0]) for call in socket.send.call_args_list]
     item = events[0]["item"]
     assert item["content"][0]["type"] == "input_text"
     assert [event["type"] for event in events] == ["conversation.item.create", "session.update", "response.create"]
     later = [
+        {"type": "response.created", "response": {"id": "welcome"}},
+        {"type": "response.done", "response": {"id": "previous"}},
         {"type": "response.done", "response": {"id": "welcome"}},
         {"type": "input_audio_buffer.committed", "item_id": "spoken"},
         {"type": "response.done", "response": {"id": "reply"}},
@@ -96,11 +98,19 @@ def test_provider_only_welcome_and_late_verified_transcript():
     late_cancel = {"type": "invalid_request_error", "code": "invalid_value",
                    "param": "response.cancel", "message": "Conversation has no active response."}
     later.append({"type": "error", "error": {**late_cancel, "param": "response.create"}})
+    delete_counts = {}
+    def observe(event):
+        if event["type"] == "response.done":
+            delete_counts[event["response"]["id"]] = sum(
+                json.loads(call.args[0])["type"] == "conversation.item.delete" for call in socket.send.call_args_list
+            )
+    callback.on_event.side_effect = observe
     socket.__iter__.return_value = iter(map(json.dumps, [
         {"type": "conversation.item.created", "item": item}, {"type": "error", "error": late_cancel}, *later,
     ]))
     conversation._receive()
     assert [call.args[0] for call in callback.on_event.call_args_list] == later
+    assert delete_counts == {"previous": 0, "welcome": 1, "reply": 1}
     assert json.loads(socket.send.call_args.args[0]) == {"type": "conversation.item.delete", "item_id": item["id"]}
 
 
