@@ -124,7 +124,7 @@ test('trial fallback confirms the serving provider and flushes the held learner 
     AUDIO_FLASH_WS_URL: localUrl(servers[0]), AUDIO_FLASH_ALLOW_OVERRIDE: 'true', AUDIO_TRIAL_EVENTS_PATH: events,
   });
   const signed = jwt.sign({ id: 'actual-user', type: 'realtime_ticket', client_id: FIRST_PARTY_CLIENT_ID }, secret, { expiresIn: '1m' });
-  const client = new WebSocket(`ws://127.0.0.1:${comms.port}/api/v1/realtime?ticket=${signed}&sessionId=trial&scenario=Cafe&voice=bogus&audio_trial=audio&user_id=wrong`);
+  const client = new WebSocket(`ws://127.0.0.1:${comms.port}/api/v1/realtime?ticket=${signed}&sessionId=trial&scenario=Cafe&voice=Arda&audio_voice=xunanchuan_v3.1&audio_trial=audio&user_id=wrong`);
   const frames = [];
   client.on('message', bytes => frames.push(JSON.parse(bytes)));
   try {
@@ -138,7 +138,9 @@ test('trial fallback confirms the serving provider and flushes the held learner 
     });
     await ready;
     assert.equal(frames.filter(f => f.type === 'audio_trial_route').at(-1).payload.variant, 'omni');
-    assert.equal(upstreams.audio.get('voice'), 'Tina');
+    assert.equal(upstreams.audio.get('audio_voice'), 'xunanchuan_v3.1');
+    assert.equal(upstreams.omni.get('voice'), 'Arda');
+    assert.equal(upstreams.omni.has('audio_voice'), false);
     assert.equal(upstreams.omni.get('trial_assignment'), 'fallback');
     assert.equal(upstreams.audio.get('trial_session_key'), upstreams.omni.get('trial_session_key'));
     const ack = once(client, 'message');

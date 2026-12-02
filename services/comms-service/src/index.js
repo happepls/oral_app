@@ -351,6 +351,7 @@ wss.on('connection', async function connection(clientWs, req) {
       if (scenario) aiUrl.searchParams.set('scenario', scenario);
       if (isAudio) {
         aiUrl.searchParams.set('voice', ['Tina', 'Serena', 'Evan', 'Arda'].includes(voice) ? voice : 'Tina');
+        if (typeof queryObject.audio_voice === 'string') aiUrl.searchParams.set('audio_voice', queryObject.audio_voice);
       } else if (voice) {
         aiUrl.searchParams.set('voice', voice);
       }

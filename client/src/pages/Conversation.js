@@ -6,7 +6,7 @@ import { getAuthHeaders } from '../services/api';
 import RealTimeRecorder from '../components/RealTimeRecorder';
 import { AiAvatar } from '../components/AiAvatar';
 import { GuajiMascot } from '../components/GuajiMascot';
-import { getPersona } from '../config/personaConfig';
+import { savedAudioVoice } from '../config/personaConfig';
 import { PracticeReport } from '../components/PracticeReport';
 import { AccessibleDialog } from '../components/AccessibleDialog';
 import TranslatableMessage from '../components/TranslatableMessage';
@@ -451,7 +451,6 @@ function Conversation() {
   const { t } = useTranslation();
   const { user, token, loading } = useAuth(); // Added loading state
   const scenarioEmoji = location.state?.emoji;
-  const persona = getPersona(localStorage.getItem('ai_voice') || 'Tina');
 
   // UI States
   const [messages, setMessages] = useState([]);
@@ -2719,7 +2718,6 @@ function Conversation() {
     const searchParams = new URLSearchParams(window.location.search);
     const scenario = searchParams.get('scenario');
     const voice = localStorage.getItem('ai_voice') || 'Tina';
-    const persona = getPersona(voice);
     
     // Determine the correct WebSocket host
     let wsHost;
@@ -2751,6 +2749,7 @@ function Conversation() {
     }
     if (signal?.aborted || attemptId !== connectionAttemptRef.current) return;
     wsUrl = `${protocol}//${wsHost}/api/v1/realtime?ticket=${encodeURIComponent(realtime.ticket)}&sessionId=${encodeURIComponent(effectiveSessionId)}${scenario ? `&scenario=${encodeURIComponent(scenario)}` : ''}&voice=${encodeURIComponent(voice)}${mode ? `&mode=${encodeURIComponent(mode)}` : ''}`;
+    if (!mode && scenario) wsUrl += `&audio_voice=${encodeURIComponent(savedAudioVoice(user))}`;
     if (!mode && scenario && audioChoiceRef.current !== 'auto') {
       wsUrl += `&audio_trial=${encodeURIComponent(audioChoiceRef.current)}`;
     }

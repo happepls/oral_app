@@ -1,4 +1,6 @@
 {
+  "voice_female": "Female voice",
+  "voice_male": "Male voice",
   "audio_trial_label": "Local voice test",
   "audio_trial_auto": "Auto",
   "audio_trial_connected": "Connected to {{provider}}",

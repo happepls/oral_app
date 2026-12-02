@@ -49,7 +49,7 @@ def test_real_websocket_manual_turn_and_prompt_refresh():
         assert closed.wait(3)
     assert observed[0] == ("/api-ws/v1/realtime?model=qwen-audio-3.1-realtime-flash", "Bearer synthetic")
     assert observed[1]["session"] == {
-        "voice": "longanqian_v3.1", "modalities": ["audio", "text"], "turn_detection": None,
+        "voice": "longanlingxin_v3.1", "modalities": ["audio", "text"], "turn_detection": None,
         "instructions": "base", "input_audio_format": "pcm", "output_audio_format": "pcm",
         "enable_input_audio_transcription": True,
     }
@@ -62,6 +62,27 @@ def test_real_websocket_manual_turn_and_prompt_refresh():
     assert [event["type"] for event in received] == [
         "session.created", "session.updated", "response.created", "response.audio.delta", "response.done",
     ]
+
+
+@pytest.mark.parametrize("voice,language,expected_voice,code", [
+    ("longanhuan_v3.1", "Japanese", "longanhuan_v3.1", "ja"),
+    ("xunanchuan_v3.1", "de-DE", "xunanchuan_v3.1", "de"),
+    ("longanfengyue_v3.1", "Portuguese", "longanfengyue_v3.1", "pt"),
+    ("unexpected", "English", "longanlingxin_v3.1", None),
+    (None, "Chinese", "longanlingxin_v3.1", None),
+    (None, "Malay", "longanlingxin_v3.1", None),
+    (None, "Filipino", "longanlingxin_v3.1", None),
+])
+def test_selected_voice_and_realtime_language_apply_on_first_update(voice, language, expected_voice, code):
+    conn = audio_flash.AudioFlashConversation(callback=Mock(), url="wss://example.invalid",
+                                             api_key="test", voice=voice, target_language=language)
+    conn._ws = Mock()
+    for prompt in ("First task", "Next task"):
+        conn.update_session(instructions=prompt, enable_turn_detection=False, voice="Arda")
+    first, refresh = [json.loads(call.args[0])["session"] for call in conn._ws.send.call_args_list]
+    assert first["voice"] == expected_voice
+    assert first.get("output_audio") == ({"language": code} if code else None)
+    assert refresh == {"instructions": "Next task"}
 
 
 def test_first_update_rejection_closes_socket_and_never_reports_configured(monkeypatch):

@@ -1,4 +1,6 @@
 {
+  "voice_female": "女声",
+  "voice_male": "男声",
   "audio_trial_label": "本地语音测试",
   "audio_trial_auto": "自动",
   "audio_trial_connected": "已连接 {{provider}}",

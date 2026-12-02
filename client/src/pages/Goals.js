@@ -1,19 +1,15 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { motion } from 'motion/react';
-import { Archive, ChevronDown, ChevronUp, MoreVertical, Plus, RotateCcw, Target, Flame, CheckCircle, Lock, Trash2, Pencil } from 'lucide-react';
+import { Archive, ChevronDown, ChevronUp, MoreVertical, Plus, RotateCcw, Target, Flame, CheckCircle, Trash2, Pencil } from 'lucide-react';
 import BottomNav from '../components/BottomNav';
 import { useAuth } from '../contexts/AuthContext';
 import { userAPI } from '../services/api';
-import { PERSONA_MAP } from '../config/personaConfig';
+import { VOICE_OPTIONS } from '../config/personaConfig';
+import TutorVoicePicker from '../components/TutorVoicePicker';
 import { useTranslation } from 'react-i18next';
 import GoalScenarioEditor from '../components/GoalScenarioEditor';
 import { publishGoalScenariosUpdate } from '../utils/goalScenarios';
-
-const VOICE_OPTIONS = Object.values(PERSONA_MAP).map(p => ({
-  id: p.name, name: p.name, description: p.desc, subtitle: p.subtitle,
-  emoji: p.emoji, letter: p.letter, bgGradient: p.bgGradient, isFree: p.isFree,
-}));
 
 function getGoalProgress(goal) {
   if (!goal?.scenarios?.length) return { completed: 0, total: 0, pct: 0 };
@@ -387,39 +383,7 @@ function Goals() {
             transition={{ delay: 0.2 }}
             className="bg-white dark:bg-slate-800 rounded-2xl shadow-brand border border-slate-100 dark:border-slate-700 p-4 mb-4"
           >
-            <div className="grid grid-cols-2 gap-2">
-              {VOICE_OPTIONS.map(v => {
-                const isPro = user?.subscription_status === 'active';
-                const locked = !v.isFree && !isPro;
-                return (
-                  <button
-                    key={v.id}
-                    onClick={() => !locked && handleVoiceChange(v.id)}
-                    className={`relative flex items-center gap-2.5 p-3 rounded-xl border transition-all text-left ${
-                      locked ? 'cursor-not-allowed' : ''
-                    } ${
-                      selectedVoice === v.id
-                        ? 'border-primary bg-primary/5 dark:bg-primary/10'
-                        : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-700/50 hover:border-primary/30'
-                    }`}
-                  >
-                    <div className="w-9 h-9 rounded-full flex items-center justify-center flex-shrink-0"
-                      style={{ background: v.bgGradient }}>
-                      <span className="text-white font-bold text-sm">{v.letter}</span>
-                    </div>
-                    <div>
-                      <p className={`text-sm font-semibold ${selectedVoice === v.id ? 'text-primary' : 'text-slate-800 dark:text-slate-200'}`}>
-                        {v.name}
-                      </p>
-                      <p className="text-xs text-slate-400 dark:text-slate-500">{t(`qa_ui.voice_${v.id.toLowerCase()}`)}</p>
-                    </div>
-                    {locked && (
-                      <Lock className="absolute top-2 right-2 w-3.5 h-3.5 text-slate-400" />
-                    )}
-                  </button>
-                );
-              })}
-            </div>
+            <TutorVoicePicker key={user?.id} user={user} omniVoice={selectedVoice} onOmniChange={handleVoiceChange} />
           </motion.div>
 
           {/* Practice Goal Setting */}

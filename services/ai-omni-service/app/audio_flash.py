@@ -9,13 +9,23 @@ from websockets.sync.client import connect
 
 
 MODEL = "qwen-audio-3.1-realtime-flash"
-VOICE = "longanqian_v3.1"
+DEFAULT_VOICE = "longanlingxin_v3.1"
+VOICES = {DEFAULT_VOICE, "longanhuan_v3.1", "xunanchuan_v3.1", "longanfengyue_v3.1"}
+_OUTPUT_LANGUAGES = {
+    "japanese": "ja", "korean": "ko", "french": "fr", "german": "de",
+    "portuguese": "pt", "italian": "it", "vietnamese": "vi", "indonesian": "id",
+    "arabic": "ar", "spanish": "es", "russian": "ru", "thai": "th",
+}
 _TUTOR_CUE_PREFIX = "guaji-cue-"
 
 
 class AudioFlashConversation:
-    def __init__(self, *, callback, url, api_key):
+    def __init__(self, *, callback, url, api_key, voice=None, target_language=""):
         self.callback = callback
+        self.voice = voice if voice in VOICES else DEFAULT_VOICE
+        language = (target_language or "").strip().lower()
+        code = language.replace("_", "-").split("-")[0]
+        self.output_language = _OUTPUT_LANGUAGES.get(language) or (code if code in _OUTPUT_LANGUAGES.values() else None)
         self.url = url + "?" + urlencode({"model": MODEL})
         self._key = api_key
         self._ws = None
@@ -107,9 +117,11 @@ class AudioFlashConversation:
         with self._lock:
             session = {"instructions": instructions}
             if self._first_update:
-                session.update(voice=VOICE, modalities=["audio", "text"], turn_detection=None,
+                session.update(voice=self.voice, modalities=["audio", "text"], turn_detection=None,
                                input_audio_format="pcm", output_audio_format="pcm",
                                enable_input_audio_transcription=True)
+                if self.output_language:
+                    session["output_audio"] = {"language": self.output_language}
             self._send({"type": "session.update", "session": session})
             self._base_prompt = instructions
             self._first_update = False

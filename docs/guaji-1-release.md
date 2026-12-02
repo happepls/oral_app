@@ -21,7 +21,7 @@ AUDIO_FLASH_ADAPTER=true
 AUDIO_FLASH_PROVIDER_WS_URL=wss://ws-apadg96g31j9nnwh.ap-southeast-1.maas.aliyuncs.com/api-ws/v1/realtime
 ```
 
-将工作空间配套密钥经 guaji-1 的 `providers.env` 注入 Audio 容器的 `DASHSCOPE_API_KEY`。适配器建连时追加 `?model=qwen-audio-3.1-realtime-flash`，音色为 `longanqian_v3.1`。Omni 备用服务使用同地域的 `DASHSCOPE_WS_URL` 与配套密钥，Recall 试听独立使用新加坡的 `DASHSCOPE_HTTP_BASE` 与配套密钥。Mac 的实验配置仅供本地使用。[阿里云 WebSocket 接入说明](https://help.aliyun.com/zh/model-studio/audio-realtime-websocket-access)
+将工作空间配套密钥经 guaji-1 的 `providers.env` 注入 Audio 容器的 `DASHSCOPE_API_KEY`。适配器建连时追加 `?model=qwen-audio-3.1-realtime-flash`，并在首次会话配置中发送目标页选择的 Audio 音色，默认 `longanlingxin_v3.1`。Omni 备用服务使用同地域的 `DASHSCOPE_WS_URL`、配套密钥和单独保存的 Omni 音色。Recall 试听独立使用新加坡的 `DASHSCOPE_HTTP_BASE` 与配套密钥。Mac 的实验配置仅供本地使用。[阿里云 WebSocket 接入说明](https://help.aliyun.com/zh/model-studio/audio-realtime-websocket-access)
 
 观察期结束后的发布步骤：
 

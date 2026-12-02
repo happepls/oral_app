@@ -12,7 +12,7 @@ docker compose -f docker-compose.yml -f docker-compose.override.yml -f docker-co
 
 打开 [localhost 的发现页](http://localhost:5001/discovery)，登录本地账号并进入一个已解锁的真人场景。页面的「本地语音测试」支持 Auto、Omni、Audio；旁边显示实际连接的模型。首次手测可在该场景 URL 加上 `&audio_trial=audio` 或 `&audio_trial=omni`，首条连接即计为手动测试。用相同的话分别测试两个模型，再在导师说话时按录音按钮，检查停播、自己的字幕、导师的字幕和声音。Android 真机可在 USB 调试授权后执行 `adb reverse tcp:5001 tcp:5001`，用手机 Chrome 打开同一 localhost 地址。
 
-Auto 使用已认证用户 ID 稳定分配约 10% 到 Audio。手动切换会重连业务 WebSocket。Audio 使用 `longanqian_v3.1`，Omni 沿用账号已选音色。两组都沿用页面现有的点击录音、发送提交机制。Audio 上游在就绪前连接失败时，网关会尝试 Omni。页面已就绪后断线，按现有业务重连逻辑处理。
+Auto 使用已认证用户 ID 稳定分配约 10% 到 Audio。手动切换会重连业务 WebSocket。在目标页的「AI 导师音色」中分别选择 Audio 和 Omni，下次连接生效。Audio 默认用龙安灵心，Pro 也可选龙安欢、许南川和龙安风悦。Audio 按当前目标语言配置实时语音输出，模型支持的语种见[实时接口参数](https://help.aliyun.com/zh/model-studio/fun-audiochat-client-events)。两组都沿用页面现有的点击录音、发送提交机制。Audio 上游在就绪前连接失败时，网关会尝试 Omni，使用保存的 Omni 音色。页面已就绪后断线，按现有业务重连逻辑处理。
 
 恢复普通本地服务可运行以下命令。实验卷保留已采集的事件和报告。
 

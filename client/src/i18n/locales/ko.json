@@ -1,4 +1,6 @@
 {
+  "voice_female": "여성 음성",
+  "voice_male": "남성 음성",
   "audio_trial_label": "로컬 음성 테스트",
   "audio_trial_auto": "자동",
   "audio_trial_connected": "{{provider}}에 연결됨",

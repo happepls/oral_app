@@ -5151,7 +5151,11 @@ async def websocket_endpoint(websocket: WebSocket, token: str = Query(None), ses
             bound = callback.current_turn_teaching.bind_callback()
             if use_audio_flash:
                 callback.session_configured = callback.session_ready = False
-                conversation = AudioFlashConversation(callback=bound, url=provider_url, api_key=provider_key)
+                conversation = AudioFlashConversation(
+                    callback=bound, url=provider_url, api_key=provider_key,
+                    voice=websocket.query_params.get("audio_voice") if access["membership"]["active"] else None,
+                    target_language=active_goal.get("target_language") or user_context.get("target_language"),
+                )
             else:
                 conversation = OmniRealtimeConversation(model=model, callback=bound, url=provider_url, api_key=provider_key)
             callback.conversation = conversation

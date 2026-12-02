@@ -1,4 +1,6 @@
 {
+  "voice_female": "Женский голос",
+  "voice_male": "Мужской голос",
   "audio_trial_label": "Локальная проверка голоса",
   "audio_trial_auto": "Автоматически",
   "audio_trial_connected": "Подключено к {{provider}}",
