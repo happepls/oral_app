@@ -56,6 +56,15 @@ def test_tts_internal_identity_reaches_real_middleware_before_synthesis(monkeypa
         download.assert_not_called()
 
 
+def test_tts_provider_401_is_reported_as_upstream_auth_failure(monkeypatch):
+    monkeypatch.setattr(main, 'check_request_access', AsyncMock(return_value=ACCESS))
+    monkeypatch.setattr(main.dashscope.MultiModalConversation, 'call', Mock(return_value=Mock(status_code=401)))
+    response = TestClient(main.app).post('/tts', json={'text': 'Hello', 'voice': 'Serena'})
+    assert response.status_code == 502
+    assert response.json()['detail']['code'] == 'dashscope_authentication_failed'
+    assert response.json()['detail']['retryable'] is False
+
+
 def test_http_body_survives_authorization_middleware(monkeypatch):
     access = AsyncMock(return_value=ACCESS)
     paid = AsyncMock(return_value='https://example.com/image.png')

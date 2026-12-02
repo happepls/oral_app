@@ -1,6 +1,7 @@
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 import asyncio
+import json
 
 import pytest
 
@@ -51,6 +52,32 @@ async def test_earned_score_completes_once_and_advances_nonzero_generation(monke
     assert cb.user_context["active_goal"]["current_task"]["scoring_generation"] == 5
     cb._update_session_prompt.assert_called_once()
     assert "New" in cb.conversation.send_raw.call_args.args[0]
+
+
+@pytest.mark.asyncio
+async def test_flash_earned_switch_starts_one_new_task_after_clearing_provider_history(monkeypatch):
+    context = earned_callback().user_context
+    cb = omni.WebSocketCallback(Mock(), asyncio.get_running_loop(), context, "token", "u1", "switch", scenario="Cafe")
+    cb.conversation = omni.AudioFlashConversation(callback=cb, url="wss://example.invalid", api_key="test")
+    socket = cb.conversation._ws = Mock()
+    cb.item_ids = ["old-learner", "old-tutor"]
+    cb.is_connected = cb.session_configured = cb.client_session_started = cb.session_ready = True
+    cb._safe_send = AsyncMock()
+    monkeypatch.setattr(omni, "_post_internal_task_confirmation", AsyncMock(return_value=completion_response()))
+    current = context["active_goal"]["current_task"]
+    assert await omni._complete_earned_scene_task(cb, current)
+    assert await omni._complete_earned_scene_task(cb, current)
+    cb._trigger_welcome_message()
+    events = [json.loads(call.args[0]) for call in socket.send.call_args_list]
+    assert [e["item_id"] for e in events if e["type"] == "conversation.item.delete"] == ["old-learner", "old-tutor"]
+    cue, directive, create = events[-3:]
+    assert cue["type"] == "conversation.item.create" and cue["item"]["role"] == "user"
+    assert directive["type"] == "session.update" and '"New"' in directive["session"]["instructions"]
+    assert create == {"type": "response.create"}
+    assert sum(e["type"] == "response.create" for e in events) == 1
+    assert cb.messages == [] and cb.item_ids == [] and cb.pending_scoring_input is None
+    assert cb._safe_send.await_count == 1
+    assert context["active_goal"]["current_task"]["scoring_generation"] == 5
 
 
 @pytest.mark.asyncio

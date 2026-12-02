@@ -1,6 +1,7 @@
 .git
 .env
 .env.*
+*apiKey*.csv
 !.env.example
 __pycache__
 *.pyc

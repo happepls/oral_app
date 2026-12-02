@@ -3,8 +3,8 @@ import { useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { userAPI, aiAPI } from '../services/api';
 import { motion, AnimatePresence } from 'motion/react';
-import { Lock } from 'lucide-react';
-import { VOICE_OPTIONS, DEFAULT_VOICE } from '../config/personaConfig';
+import TutorVoicePicker from '../components/TutorVoicePicker';
+import { VOICE_OPTIONS } from '../config/personaConfig';
 import { GuajiMascot } from '../components/GuajiMascot';
 import { LANGUAGES as SHARED_LANGUAGES } from '../constants/languages';
 import { useTranslation } from 'react-i18next';
@@ -541,34 +541,7 @@ export default function GoalSetting() {
 
                 <div>
                   <label className="block text-sm font-bold text-slate-900 mb-2">AI 导师音色</label>
-                  <div className="grid grid-cols-2 gap-2">
-                    {VOICE_OPTIONS.map(v => {
-                      const isPro = user?.subscription_status === 'active';
-                      const locked = !v.isFree && !isPro;
-                      return (
-                        <button key={v.id}
-                          onClick={() => !locked && setSelectedVoice(v.id)}
-                          className={`relative flex items-center gap-3 p-3 rounded-2xl border-2 transition-all ${locked ? 'opacity-50 cursor-not-allowed' : ''}`}
-                          style={{
-                            borderColor: selectedVoice === v.id ? '#637FF1' : '#E5E7EB',
-                            background:  selectedVoice === v.id ? 'rgba(99,127,241,0.07)' : '#fff',
-                          }}>
-                          <div className="w-10 h-10 rounded-full flex items-center justify-center flex-shrink-0"
-                            style={{ background: v.bgGradient }}>
-                            <span className="text-white font-bold text-base">{v.letter}</span>
-                          </div>
-                          <div className="text-left">
-                            <p className="font-bold text-sm text-slate-900">{v.name}</p>
-                            <p className="text-xs text-slate-500">{v.desc}</p>
-                            <p className="text-xs text-slate-400">{v.subtitle}</p>
-                          </div>
-                          {locked && (
-                            <Lock className="absolute top-2 right-2 w-4 h-4 text-slate-400" />
-                          )}
-                        </button>
-                      );
-                    })}
-                  </div>
+                  <TutorVoicePicker key={user?.id} user={user} omniVoice={selectedVoice} onOmniChange={setSelectedVoice} />
                 </div>
                 {error && <p className="text-red-500 text-sm text-center">{error}</p>}
               </div>

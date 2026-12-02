@@ -21,8 +21,8 @@ class GuajiRolloutTests(unittest.TestCase):
         self.original = "services:\n" + "".join(
             f"  {s}:\n    image: old/{s}:pinned\n    mem_limit: 128m\n" for s in host.SERVICES)
         self.app.write_text(self.original)
-        self.refs = {s: host.IMAGE_ROOT + ("client" if s == host.CLIENT else s)
-                     + "@sha256:" + "a" * 64 for s in host.BACKENDS}
+        self.refs = {s: host.IMAGE_ROOT + package + "@sha256:" + "a" * 64
+                     for s, package in host.image_packages("backend").items()}
         self.plan = {"commit": "b" * 40, "phase": "backend", "images": self.refs, "gates": {"ci.yml": [11, 1]}}
         self.up = []
         self.reloads = []
@@ -31,9 +31,17 @@ class GuajiRolloutTests(unittest.TestCase):
 
     def config(self):
         lines = self.app.read_text().splitlines()
-        return {line.strip()[:-1]: {"image": lines[i + 1].split("image: ")[1], "environment": {}}
+        specs = {line.strip()[:-1]: {"image": lines[i + 1].split("image: ")[1], "environment": {}}
                 for i, line in enumerate(lines) if line.startswith("  ") and not line.startswith("   ")
                 and line.strip().endswith(":")}
+        specs["ai-omni-service"]["environment"] = {"DASHSCOPE_API_KEY": "fixture", "DASHSCOPE_WS_URL": host.SG_WS,
+                                                   "DASHSCOPE_HTTP_BASE": "https://" + host.SG_HOST}
+        if host.AUDIO in specs:
+            specs[host.AUDIO]["environment"] = {"AUDIO_FLASH_ADAPTER": "true", "DASHSCOPE_API_KEY": "fixture",
+                                                "AUDIO_FLASH_PROVIDER_WS_URL": host.SG_WS}
+            specs["comms-service"]["environment"] = {"AUDIO_FLASH_WS_URL": "ws://ai-audio-flash-service:8082/stream",
+                                                     "AUDIO_FLASH_ALLOW_OVERRIDE": "false", "AUDIO_FLASH_PERCENT": "10"}
+        return specs
 
     def output(self, *cmd):
         if "sha256sum" in cmd:
@@ -49,6 +57,8 @@ class GuajiRolloutTests(unittest.TestCase):
         def run(cmd, **opts):
             if "reload" in cmd:
                 self.reloads.append(cmd)
+            if "rm" in cmd:
+                del self.started[cmd[-1]]
             if "up" in cmd:
                 services = cmd[cmd.index("150") + 1:]
                 self.up.append(services)
@@ -69,7 +79,7 @@ class GuajiRolloutTests(unittest.TestCase):
         self.assertEqual(set(host.BACKENDS), {
             "workflow-service", "ai-omni-service", "user-service", "history-analytics-service",
             "conversation-service", "media-processing-service", "comms-service",
-            "developer-api-service", "api-gateway",
+            "developer-api-service", "api-gateway", host.AUDIO,
         })
         self.assertEqual(1, len(self.reloads))
         self.assertEqual("old/client-app:pinned", self.config()[host.CLIENT]["image"])
@@ -84,6 +94,31 @@ class GuajiRolloutTests(unittest.TestCase):
         self.assertEqual(self.original, self.app.read_text())
         self.assertEqual(list(host.BACKENDS[:2]), self.up[-1])
         self.assertTrue(all(ref.startswith("old/") for ref in self.started.values()))
+
+    def test_first_rollout_removes_only_new_companion_on_rollback(self):
+        self.original = self.original.replace(
+            f"  {host.AUDIO}:\n    image: old/{host.AUDIO}:pinned\n    mem_limit: 128m\n", ""
+        ).replace("    image: old/comms-service:pinned\n",
+                  "    image: old/comms-service:pinned\n    environment:\n      PORT: '8080'\n")
+        self.app.write_text(self.original)
+        del self.started[host.AUDIO]
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.invoke("comms-service")
+        self.assertEqual(self.original, self.app.read_text())
+        self.assertNotIn(host.AUDIO, self.started)
+        self.assertNotIn(host.AUDIO, self.up[-1])
+        self.invoke()
+        self.assertIn("extends: ai-omni-service", self.app.read_text())
+        self.assertEqual(self.refs[host.AUDIO], self.started[host.AUDIO])
+
+    def test_wrong_region_and_manual_overrides_block_rollout(self):
+        for service, field, value in [(host.AUDIO, "AUDIO_FLASH_PROVIDER_WS_URL", "wss://dashscope.aliyuncs.com"),
+                                     ("comms-service", "AUDIO_FLASH_ALLOW_OVERRIDE", "true"),
+                                     ("comms-service", "AUDIO_FLASH_PERCENT", "101")]:
+            specs = self.config()
+            specs[service]["environment"][field] = value
+            with self.assertRaisesRegex(RuntimeError, "Singapore"):
+                host.check_audio_config(specs)
 
     def test_client_blocked_until_running_backends_match_approved_digests(self):
         self.plan["phase"] = "client"

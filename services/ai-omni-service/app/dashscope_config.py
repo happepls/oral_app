@@ -74,6 +74,16 @@ def _credential_for(endpoint: str, *, variable: str, env, websocket: bool = Fals
     return api_key, key_variable, dedicated
 
 
+def audio_flash_endpoint(config, env):
+    """Only the trial conversation may choose another regional realtime endpoint."""
+    url = (env.get("AUDIO_FLASH_PROVIDER_WS_URL") or config.ws_url).rstrip("/")
+    variable = "AUDIO_FLASH_PROVIDER_WS_URL"
+    key, _, _ = _credential_for(url, variable=variable, env=env, websocket=True)
+    if urlparse(url).path != "/api-ws/v1/realtime":
+        raise DashScopeConfigurationError(f"{variable} must use /api-ws/v1/realtime")
+    return url, key
+
+
 def resolve_dashscope_config(env) -> DashScopeConfig:
     production = (env.get("NODE_ENV") or env.get("ENVIRONMENT") or "").lower() == "production"
     required_urls = (

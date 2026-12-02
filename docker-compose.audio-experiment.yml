@@ -1,0 +1,73 @@
+# Local opt-in, layered after docker-compose.yml and docker-compose.override.yml.
+services:
+  audio-trial-storage:
+    image: postgres:14-alpine
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        touch /trial/events.jsonl
+        chown 999:999 /trial/events.jsonl
+        chmod 0600 /trial/events.jsonl
+        mkdir -p /trial/reports
+        chown 999:999 /trial/reports
+        chmod 0700 /trial/reports
+    volumes:
+      - audio-trial-data:/trial
+    network_mode: none
+
+  audio-trial-report:
+    image: python:3.10-slim
+    command: ["python", "-B", "/experiment/scheduled_report.py"]
+    user: "999:999"
+    read_only: true
+    network_mode: none
+    restart: unless-stopped
+    volumes:
+      - ./scripts/audio-realtime-experiment:/experiment:ro
+      - audio-trial-data:/trial
+    depends_on:
+      audio-trial-storage:
+        condition: service_completed_successfully
+
+  ai-audio-flash-service:
+    extends:
+      file: docker-compose.yml
+      service: ai-omni-service
+    container_name: oral_app_ai_audio_flash_service
+    restart: unless-stopped
+    ports: !override []
+    environment:
+      AUDIO_FLASH_ADAPTER: "true"
+      DASHSCOPE_WS_URL: wss://dashscope.aliyuncs.com/api-ws/v1/realtime
+      DASHSCOPE_HTTP_BASE: https://dashscope.aliyuncs.com
+      AUDIO_FLASH_PROVIDER_WS_URL: wss://dashscope.aliyuncs.com/api-ws/v1/realtime
+      AUDIO_TRIAL_EVENTS_PATH: /trial/events.jsonl
+    dns: [223.5.5.5, 119.29.29.29]
+    volumes:
+      - audio-trial-data:/trial
+    depends_on:
+      audio-trial-storage:
+        condition: service_completed_successfully
+
+  ai-omni-service:
+    environment:
+      AUDIO_TRIAL_EVENTS_PATH: /trial/events.jsonl
+    volumes:
+      - audio-trial-data:/trial
+    depends_on:
+      audio-trial-storage:
+        condition: service_completed_successfully
+
+  comms-service:
+    environment:
+      AUDIO_FLASH_WS_URL: ws://ai-audio-flash-service:8082/stream
+      AUDIO_FLASH_ALLOW_OVERRIDE: "true"
+      AUDIO_TRIAL_EVENTS_PATH: /trial/events.jsonl
+    volumes:
+      - audio-trial-data:/trial
+    depends_on:
+      audio-trial-storage:
+        condition: service_completed_successfully
+
+volumes:
+  audio-trial-data:

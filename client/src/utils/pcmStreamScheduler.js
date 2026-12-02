@@ -105,7 +105,15 @@ export class PcmStreamScheduler {
     return operation;
   }
 
-  stop() {
+  stop(onSourcesEnded) {
+    // AudioBufferSourceNode.stop() schedules the cut. The last 'ended' event
+    // confirms the browser has retired all queued speech nodes for this cut.
+    if (onSourcesEnded && this._sources.size) {
+      let remaining = this._sources.size;
+      this._sources.forEach(source => source.addEventListener('ended', () => {
+        if (--remaining === 0) onSourcesEnded();
+      }, { once: true }));
+    }
     this._generation += 1;
     this._serial = Promise.resolve();
     this._carryByte = null;

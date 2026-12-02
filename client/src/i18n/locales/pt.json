@@ -1,4 +1,11 @@
 {
+  "voice_female": "Voz feminina",
+  "voice_male": "Voz masculina",
+  "audio_trial_label": "Teste de voz local",
+  "audio_trial_auto": "Automático",
+  "audio_trial_connected": "Conectado a {{provider}}",
+  "audio_trial_fallback": "Conectado a {{provider}} (alternativa)",
+  "audio_trial_waiting": "Aguardando a conexão de voz",
   "discovery_focus_label": "Continue aprendendo",
   "discovery_continue": "Continuar prática",
   "discovery_choose_scene": "Escolher um cenário",

@@ -1,4 +1,11 @@
 {
+  "voice_female": "女性の声",
+  "voice_male": "男性の声",
+  "audio_trial_label": "ローカル音声テスト",
+  "audio_trial_auto": "自動",
+  "audio_trial_connected": "{{provider}} に接続しました",
+  "audio_trial_fallback": "{{provider}} に接続しました（代替接続）",
+  "audio_trial_waiting": "音声接続を待っています",
   "discovery_focus_label": "学習を続けましょう",
   "discovery_continue": "練習を続ける",
   "discovery_choose_scene": "シナリオを選ぶ",

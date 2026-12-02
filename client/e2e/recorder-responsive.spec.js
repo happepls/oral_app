@@ -25,7 +25,7 @@ const activeGoal = {
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(({ seededUser }) => {
     localStorage.setItem('user', JSON.stringify(seededUser));
-    localStorage.setItem('ui_language', 'zh');
+    if (!localStorage.getItem('ui_language')) localStorage.setItem('ui_language', 'zh');
     localStorage.setItem('theme', 'light');
     window.recorderEvents = [];
     window.recordingWorklets = [];
@@ -131,6 +131,37 @@ test.beforeEach(async ({ page }) => {
       body: JSON.stringify({ success: true, data }),
     });
   });
+});
+
+test('local audio selector shows the confirmed provider and reconnects one business socket @critical', async ({ page }) => {
+  await page.goto('/conversation?scenario=Ordering%20Coffee&audio_trial=audio');
+  await expect(page.getByText(/在线|online/i).first()).toBeVisible();
+  const choices = () => page.evaluate(() => window.recorderSockets.map(socket => new URL(socket.url).searchParams.get('audio_trial')));
+  const announce = (variant, assignment) => page.evaluate(payload => {
+    window.recorderSockets.at(-1).onmessage({ data: JSON.stringify({ type: 'audio_trial_route', payload }) });
+  }, { variant, assignment, allow_override: true });
+
+  expect(await choices()).toEqual(['audio']);
+  const selector = page.getByRole('combobox', { name: '本地语音测试' });
+  await expect(selector).toHaveCount(0);
+  await announce(null, 'manual');
+  await expect(page.getByText('等待语音连接')).toBeVisible();
+  await announce('omni', 'fallback');
+  await expect(page.getByText('已连接 Omni（回退）')).toBeVisible();
+  await selector.selectOption('omni');
+  await expect.poll(choices).toEqual(['audio', 'omni']);
+  await expect(page).toHaveURL(/audio_trial=omni/);
+  await expect.poll(() => page.evaluate(() => window.recorderSockets.filter(s => s.readyState === WebSocket.OPEN).length)).toBe(1);
+  await announce('omni', 'manual');
+  await selector.selectOption('auto');
+  await expect.poll(choices).toEqual(['audio', 'omni', null]);
+  expect(new URL(page.url()).searchParams.has('audio_trial')).toBe(false);
+  await page.evaluate(() => localStorage.setItem('ui_language', 'en'));
+  await page.reload();
+  await expect(page.getByText(/online/i).first()).toBeVisible();
+  await announce('audio', 'auto');
+  await expect(page.getByRole('combobox', { name: 'Local voice test' })).toBeVisible();
+  await expect(page.getByText('Connected to Audio')).toBeVisible();
 });
 
 test('recording pauses keep one socket and submit only on explicit send @critical', async ({ page }) => {

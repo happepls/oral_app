@@ -1,4 +1,11 @@
 {
+  "voice_female": "Female voice",
+  "voice_male": "Male voice",
+  "audio_trial_label": "Local voice test",
+  "audio_trial_auto": "Auto",
+  "audio_trial_connected": "Connected to {{provider}}",
+  "audio_trial_fallback": "Connected to {{provider}} (fallback)",
+  "audio_trial_waiting": "Waiting for voice connection",
   "discovery_focus_label": "Keep learning",
   "discovery_continue": "Continue practice",
   "discovery_choose_scene": "Choose a scenario",

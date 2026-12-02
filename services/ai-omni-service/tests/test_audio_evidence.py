@@ -399,12 +399,17 @@ async def test_legacy_audio_joins_late_asr_to_frozen_tutor_reply(monkeypatch, st
     monkeypatch.setattr(omni.expression_feedback, "schedule", Mock())
     save = AsyncMock()
     monkeypatch.setattr(omni, "save_single_message", save)
-    cb._schedule_real_turn_count = lambda *args: None
+    finish = AsyncMock(return_value=1)
+    monkeypatch.setattr(omni, "_finish_reserved_turn", finish)
+    monkeypatch.setattr(omni, "_get_redis_client", lambda: "redis")
+    cb.awaiting_audio_turn = cb.counts_against_quota = True
+    cb.pending_audio_reservation = "reserved-mic"
     cb.on_event({"type": "input_audio_buffer.committed", "item_id": "old-audio"})
     cb.on_event({"type": "response.created", "response": {"id": "old-tutor"}})
     cb.on_event({"type": "response.audio_transcript.done", "response_id": "old-tutor", "transcript": "次の策は？"})
     await asyncio.sleep(0.02)
     scorer.assert_not_awaited()
+    finish.assert_not_awaited()
     if state in ("active", "reset"):
         assert "old-audio" in cb.scoring_replies_waiting_for_asr
     if state == "reset":
@@ -412,6 +417,9 @@ async def test_legacy_audio_joins_late_asr_to_frozen_tutor_reply(monkeypatch, st
     cb.on_event({"type": "conversation.item.input_audio_transcription.completed",
                  "item_id": "old-audio", "transcript": "承知いたしました。"})
     await asyncio.sleep(0.03)
+    finish.assert_awaited_once_with("redis", cb.user_id, "old-audio", "reserved-mic")
+    assert not cb.awaiting_audio_turn
+    assert not cb.quota_reservations
     assert "old-audio" not in cb.scoring_replies_waiting_for_asr
     saved_users = [call for call in save.await_args_list if call.args[2] == "user"]
     assert [(call.args[3], call.kwargs["turn_id"]) for call in saved_users] == [("承知いたしました。", "old-audio")]

@@ -142,6 +142,24 @@ for (const [name, url] of pages) {
     await expect(page.locator('html')).toHaveClass(darkEnglish ? /\bdark\b/ : /^(?!.*\bdark\b)/);
     await page.evaluate(() => document.fonts?.ready);
     await expect(page.locator('body')).toBeVisible();
+    if (name === 'goals') {
+      const voices = page.getByRole('group', { name: 'Audio', exact: true }).getByRole('button');
+      await expect(voices).toHaveCount(4);
+      const overflowingLabels = await voices.evaluateAll(buttons => buttons.flatMap(button => {
+        const card = button.getBoundingClientRect();
+        const walker = document.createTreeWalker(button, NodeFilter.SHOW_TEXT);
+        const overflow = [];
+        while (walker.nextNode()) {
+          const range = document.createRange();
+          range.selectNodeContents(walker.currentNode);
+          if ([...range.getClientRects()].some(rect => rect.left < card.left - 1 || rect.right > card.right + 1)) {
+            overflow.push(walker.currentNode.textContent);
+          }
+        }
+        return overflow;
+      }));
+      expect(overflowingLabels, 'voice labels must fit inside their cards').toEqual([]);
+    }
     const target = path.resolve(testInfo.config.rootDir, '../../quality/artifacts/ui-candidates', testInfo.project.name, `${name}.png`);
     await page.screenshot({ path: target, fullPage: true, animations: 'disabled' });
     const linuxSnapshot = `${name}-linux.png`;

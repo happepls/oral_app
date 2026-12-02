@@ -4,13 +4,28 @@
 
 合并到 `master` 后，Actions 等待同一提交的 CI Pipeline、Docker Build and Push、Security Scan 和 SDLC Governance 全部通过，再自动申请后端发布。production 环境的审核人核对提交、检查结果和镜像摘要后批准。后端完成后，Actions 用同一提交和仓库变量 `GUAJI_GOOGLE_CLIENT_ID` 构建生产前端镜像，发布 `guaji-<完整提交 SHA>` 标签，再自动申请第二次审批。审批前可以用合成账号完成三轮评分，核对落库和 REST 进度。前端批准上线后，在移动端完成 Recall 试听、跟读和反馈验收。
 
-后端依次更新 user-service、history-analytics-service、media-processing-service、conversation-service、workflow-service、ai-omni-service、comms-service、developer-api-service、api-gateway。切换 client-app 前再次核对这九个服务的运行镜像和健康状态。PostgreSQL、MongoDB、Redis 保持运行。若 `master` 已前移，旧提交停止推进。若某次审批被拒或发布失败，可在 `guaji-1 production release` 中手动选择阶段重试。手动入口默认 dry run，可先预览摘要。
+后端依次更新 user-service、history-analytics-service、media-processing-service、conversation-service、workflow-service、ai-omni-service、ai-audio-flash-service、comms-service、developer-api-service、api-gateway。切换 client-app 前再次核对这十个服务的运行镜像和健康状态。PostgreSQL、MongoDB、Redis 保持运行。若 `master` 已前移，旧提交停止推进。若某次审批被拒或发布失败，可在 `guaji-1 production release` 中手动选择阶段重试。手动入口默认 dry run，可先预览摘要。
 
 Actions 在 CI 构建镜像。主机从 GHCR 按摘要拉取，检查提交标签，然后使用 `~/oral-app-migration` 下的 `compose.yaml`、`compose.app.yaml`、`compose.production.yaml` 和 `ai` profile 逐个切换容器。生产环境依次加载 `.env`、`source-settings.env`、`providers.env`、`stripe-live.env` 和 `notification-live.env`。网关和前端使用 Docker 内网 DNS。首次更新前端时会移除旧源码目录中的 nginx 配置挂载，保留生产资源权限脚本，并核对运行容器的配置与镜像一致。
 
 production 环境保存 `GUAJI_SSH_HOST`、`GUAJI_SSH_USER`、专用 `GUAJI_SSH_KEY` 与已核对主机指纹的 `GUAJI_SSH_KNOWN_HOSTS`。在主机将 `scripts/release/guaji-release-entry.sh` 安装为 root 拥有的 `/usr/local/lib/guaji-release-entry`（0755）。Actions 公钥在 SSH 用户的 `authorized_keys` 使用 `restrict,command="/usr/local/lib/guaji-release-entry"`。原 `guaji-release` 命令使用 `/usr/local/lib/guaji-release/`，新的 `guaji-app-release` 使用 `/usr/local/lib/guaji-app-release/`。两个目录均由 root 拥有，各自保存对应版本的 `guaji_rollout.py`、`guaji_approval.py`、`release_gates.py`。更新主机脚本时须核对仓库版本。入口只接受受限发布命令，主机从 GitHub 验证活动任务、审批与清单，并核对三个脚本摘要。
 
 如果切换失败，程序恢复原 Compose，重启本次已切换的服务并核对镜像 ID。人工回退时，在主机的 `release-history/` 找到该次发布对应的 `.json` 镜像记录与同名私有 `.yaml` 配置快照。核对其后的发布，按需恢复受影响服务的 image 和挂载，以原 Compose 参数执行 `up -d --no-deps --no-build --pull never --wait <service>`。回退网关后重载前端 nginx，复验公网健康接口和业务。
+
+## 实时口语的 DashScope 地域与 Audio 主备发布
+
+guaji-1 的生产调用使用新加坡端点和对应工作空间的密钥。Audio 的服务端配置为：
+
+```ini
+AUDIO_FLASH_ADAPTER=true
+AUDIO_FLASH_PROVIDER_WS_URL=wss://ws-apadg96g31j9nnwh.ap-southeast-1.maas.aliyuncs.com/api-ws/v1/realtime
+```
+
+将工作空间配套密钥经 guaji-1 的 `providers.env` 注入 Audio 容器的 `DASHSCOPE_API_KEY`。适配器建连时追加 `?model=qwen-audio-3.1-realtime-flash`，并在首次会话配置中发送目标页选择的 Audio 音色，默认 `longanlingxin_v3.1`。Omni 备用服务使用同地域的 `DASHSCOPE_WS_URL`、配套密钥和单独保存的 Omni 音色。Recall 试听独立使用新加坡的 `DASHSCOPE_HTTP_BASE` 与配套密钥。Mac 的实验配置仅供本地使用。[阿里云 WebSocket 接入说明](https://help.aliyun.com/zh/model-studio/audio-realtime-websocket-access)
+
+1. 合并 PR 后，从通过检查的 master 提交安装上述三个受限发布脚本，核对摘要后批准后端。首次发布会在私有 Compose 内添加 Audio 实例，与 Omni 使用同一镜像摘要，为 comms 配置内网 Audio 地址并关闭手动分组。首次切换失败会移除本次新增的 Audio 容器并恢复原配置。
+2. 首批默认按用户稳定分配 10% 到 Audio，其余使用 Omni，仅第一方真人场景参加。分别验证新加坡的 Audio 回复、Omni 回复和 Recall 试听。Audio 就绪前出错会尝试一次 Omni；就绪后断开沿客户端重连路径恢复。复核录音、扣额和评分各自只处理一次，然后审批前端。
+3. 在容器日志轮转前收集 comms、Audio、Omni 的 `[AUDIO_TRIAL]` 行，将其作为输入交给 `scripts/audio-realtime-experiment/report.py`。观察满一周后核对自动分组的样本数、单会话成本、打断延迟和已成熟的留存。决定扩大流量时在主机的 `source-settings.env` 设置 `GUAJI_AUDIO_PERCENT=100` 并重新审批后端发布。需要把新会话全部切回 Omni 时使用相同流程设置为 `0`。
 
 ## 腾讯云 CLI
 

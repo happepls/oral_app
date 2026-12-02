@@ -26,7 +26,7 @@ async function freePort() {
   return port;
 }
 
-async function startComms(aiUrl, decision = { allowed: true, status: 200 }, delayMs = 0, sessionDecision = () => ({ status: 200 })) {
+async function startComms(aiUrl, decision = { allowed: true, status: 200 }, delayMs = 0, sessionDecision = () => ({ status: 200 }), trialEnv = {}) {
   const authority = http.createServer((req, res) => {
     if (req.url === '/api/users/verify') {
       assert.match(req.headers.authorization, /^Bearer /);
@@ -46,7 +46,7 @@ async function startComms(aiUrl, decision = { allowed: true, status: 200 }, dela
   await once(authority, 'listening');
   const port = await freePort();
   const child = spawn(process.execPath, [path.resolve(__dirname, '../src/index.js')], {
-    env: { ...process.env, PORT: String(port), JWT_SECRET: secret, AI_SERVICE_WS_URL: aiUrl, INTERNAL_AUTH_SECRET: 'comms-access-test-secret', USER_SERVICE_URL: `http://127.0.0.1:${authority.address().port}` },
+    env: { ...process.env, PORT: String(port), JWT_SECRET: secret, AI_SERVICE_WS_URL: aiUrl, INTERNAL_AUTH_SECRET: 'comms-access-test-secret', USER_SERVICE_URL: `http://127.0.0.1:${authority.address().port}`, AUDIO_FLASH_WS_URL: '', ...trialEnv },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let output = '';
@@ -93,6 +93,113 @@ test('immediate session handshake survives slow authorization', async () => {
 function ticket(type = 'realtime_ticket') {
   return jwt.sign({ id: 'quality-user', type }, secret, { algorithm: 'HS256', expiresIn: '60s' });
 }
+
+test('trial fallback confirms the serving provider and flushes the held learner input only to Omni', async () => {
+  const { FIRST_PARTY_CLIENT_ID } = require('../src/audioTrial');
+  const { mkdtempSync, readFileSync, rmSync } = require('node:fs');
+  const dir = mkdtempSync(path.join(require('node:os').tmpdir(), 'audio-trial-test-'));
+  const events = path.join(dir, 'events.jsonl');
+  const servers = [];
+  const messages = { audio: [], omni: [] };
+  const upstreams = {};
+  for (const variant of ['audio', 'omni']) {
+    const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    servers.push(server);
+    await once(server, 'listening');
+    server.on('connection', (socket, request) => {
+      assert.equal(request.headers['x-guaji-internal-auth'], 'comms-access-test-secret');
+      upstreams[variant] = new URL(request.url, 'ws://localhost').searchParams;
+      socket.on('message', data => {
+        const frame = JSON.parse(data);
+        messages[variant].push(frame.type);
+        if (frame.type === 'user_audio_complete') socket.send(JSON.stringify({ type: 'user_audio_received', payload: { input_id: '1' } }));
+      });
+      setTimeout(() => socket.send(JSON.stringify(variant === 'audio'
+        ? { type: 'error', payload: { code: 'dashscope_connection_failed', retryable: true } }
+        : { type: 'connection_established', payload: {} })), 30);
+    });
+  }
+  const localUrl = server => `ws://127.0.0.1:${server.address().port}/stream`;
+  const comms = await startComms(localUrl(servers[1]), undefined, 0, undefined, {
+    AUDIO_FLASH_WS_URL: localUrl(servers[0]), AUDIO_FLASH_ALLOW_OVERRIDE: 'true', AUDIO_TRIAL_EVENTS_PATH: events,
+  });
+  const signed = jwt.sign({ id: 'actual-user', type: 'realtime_ticket', client_id: FIRST_PARTY_CLIENT_ID }, secret, { expiresIn: '1m' });
+  const client = new WebSocket(`ws://127.0.0.1:${comms.port}/api/v1/realtime?ticket=${signed}&sessionId=trial&scenario=Cafe&voice=Arda&audio_voice=xunanchuan_v3.1&audio_trial=audio&user_id=wrong`);
+  const frames = [];
+  client.on('message', bytes => frames.push(JSON.parse(bytes)));
+  try {
+    await once(client, 'open');
+    client.send(JSON.stringify({ type: 'session_start', userId: 'wrong' }));
+    const ready = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error('Missing provider readiness')), 3000);
+      client.on('message', bytes => {
+        if (JSON.parse(bytes).type === 'connection_established') { clearTimeout(timer); resolve(); }
+      });
+    });
+    await ready;
+    assert.equal(frames.filter(f => f.type === 'audio_trial_route').at(-1).payload.variant, 'omni');
+    assert.equal(upstreams.audio.get('audio_voice'), 'xunanchuan_v3.1');
+    assert.equal(upstreams.omni.get('voice'), 'Arda');
+    assert.equal(upstreams.omni.has('audio_voice'), false);
+    assert.equal(upstreams.omni.get('trial_assignment'), 'fallback');
+    assert.equal(upstreams.audio.get('trial_session_key'), upstreams.omni.get('trial_session_key'));
+    const ack = once(client, 'message');
+    client.send(JSON.stringify({ type: 'user_audio_complete' }));
+    await ack;
+    client.send(JSON.stringify({ type: 'interrupt', trial_cut_id: 'cut-1' }));
+    client.send(JSON.stringify({ type: 'audio_trial_cut', payload: { cut_id: 'cut-1', interrupt_ms: 12 } }));
+    const closed = once(client, 'close');
+    client.close();
+    await closed;
+    let rows;
+    for (let i = 0; i < 100; i++) {
+      rows = readFileSync(events, 'utf8').trim().split('\n').map(JSON.parse);
+      if (rows.some(row => row.event === 'session_end')) break;
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.deepEqual(messages.audio, []);
+    assert.deepEqual(messages.omni, ['session_start', 'user_audio_complete', 'interrupt']);
+    assert.deepEqual(rows.map(row => row.event), ['session_open', 'activity', 'interrupt', 'session_end']);
+    assert.equal(rows[2].interrupt_ms, 12);
+    assert.equal(new Set(rows.map(row => row.session_key)).size, 1);
+    assert.ok(rows.every(row => row.variant === 'omni' && row.assignment === 'fallback' && row.participant_key.length === 64));
+  } finally {
+    client.terminate();
+    comms.stop();
+    await Promise.all(servers.map(server => { for (const socket of server.clients) socket.terminate(); return new Promise(resolve => server.close(resolve)); }));
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a late Audio close leaves the stalled Omni fallback handshake timeout active', async () => {
+  const { FIRST_PARTY_CLIENT_ID } = require('../src/audioTrial');
+  const audio = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+  await once(audio, 'listening');
+  audio.on('connection', ws => ws.send(JSON.stringify({ type: 'error', payload: { code: 'dashscope_connection_failed' } })));
+  const omni = http.createServer();
+  let handshake;
+  omni.on('upgrade', (req, socket) => { handshake = socket; });
+  omni.listen(0, '127.0.0.1');
+  await once(omni, 'listening');
+  const serverUrl = server => `ws://127.0.0.1:${server.address().port}/stream`;
+  const comms = await startComms(serverUrl(omni), undefined, 0, undefined,
+    { AUDIO_FLASH_WS_URL: serverUrl(audio), AUDIO_FLASH_ALLOW_OVERRIDE: 'true' });
+  const signed = jwt.sign({ id: 'trial-user', type: 'realtime_ticket', client_id: FIRST_PARTY_CLIENT_ID }, secret, { expiresIn: '1m' });
+  const client = new WebSocket(`ws://127.0.0.1:${comms.port}/api/v1/realtime?ticket=${signed}&sessionId=timeout&scenario=Cafe&audio_trial=audio`);
+  const frames = [];
+  client.on('message', bytes => frames.push(JSON.parse(bytes)));
+  try {
+    const [code] = await once(client, 'close', 22000);
+    assert.ok(handshake);
+    assert.equal(code, 1011);
+    assert.ok(frames.some(frame => frame.type === 'error' && frame.message?.includes('connection timeout')));
+  } finally {
+    client.terminate();
+    comms.stop();
+    handshake?.destroy();
+    await Promise.all([new Promise(resolve => audio.close(resolve)), new Promise(resolve => omni.close(resolve))]);
+  }
+});
 
 test('browser session survives admission-ticket expiry and still enforces revocation', async () => {
   const aiHttp = http.createServer();
@@ -258,6 +365,7 @@ test('realtime ticket handshake, event forwarding, binary audio, invalid mode, a
     const [event] = await once(client, 'message');
     assert.deepEqual(JSON.parse(event.toString()), { type: 'connection_established', payload: { sessionId: 'session-1' } });
     assert.equal(new URL(aiConnections[0].request.url, 'ws://localhost').searchParams.has('mode'), false);
+    assert.equal(aiConnections[0].request.headers['x-guaji-internal-auth'], undefined);
     const forwardedToken = aiConnections[0].request.headers.authorization.slice('Bearer '.length);
     assert.notEqual(forwardedToken, ticket());
     assert.deepEqual(jwt.verify(forwardedToken, secret, {
