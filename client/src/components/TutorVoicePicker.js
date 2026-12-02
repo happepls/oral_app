@@ -37,9 +37,9 @@ export default function TutorVoicePicker({ user, omniVoice, onOmniChange }) {
           return (
             <button key={v.id} type="button" aria-pressed={selected === v.id} disabled={locked}
               onClick={() => select(v.id)}
-              className={`relative flex items-center gap-2.5 p-3 rounded-xl border text-left disabled:opacity-60 ${selected === v.id ? 'border-primary bg-primary/5 text-primary' : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-700/50 text-slate-800 dark:text-slate-200'}`}>
+              className={`relative flex flex-col items-start min-[420px]:flex-row min-[420px]:items-center gap-2.5 p-3 rounded-xl border text-left disabled:opacity-60 ${selected === v.id ? 'border-primary bg-primary/5 text-primary' : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-700/50 text-slate-800 dark:text-slate-200'}`}>
               <span aria-hidden="true" className="w-9 h-9 rounded-full flex items-center justify-center shrink-0 text-white font-bold text-sm" style={{ background: v.bgGradient }}>{v.name[0]}</span>
-              <span>
+              <span className="min-w-0 max-w-full break-words">
                 <span className="block text-sm font-semibold">{name}</span>
                 <span className="block text-xs text-slate-500 dark:text-slate-400">{audio ? t(`voice_${v.gender}`) : t(`qa_ui.voice_${v.id.toLowerCase()}`)}</span>
               </span>
