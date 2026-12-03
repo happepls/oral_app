@@ -215,6 +215,33 @@ class TestGenerateDailyQuestionPool:
             assert await _generate_pool("Japanese", "Chinese", allow_fallback=True)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model", ["qwen3.8-flash", "qwen3.8-flash-1201", "qwen-flash"])
+@pytest.mark.parametrize("mode", ["recall", "qa"])
+async def test_daily_provider_request_disables_thinking_for_qwen_38_flash(monkeypatch, mode, model):
+    variable = "DAILY_RECALL_MODEL" if mode == "recall" else "DAILY_QA_MODEL"
+    monkeypatch.setenv(variable, model)
+    payload = (
+        {"topic": "Meeting", "sentences": ["I have a proposal.", "I compared the figures.", "I can present tomorrow."]}
+        if mode == "recall" else [{"question_text": "What would you propose at the meeting?"}]
+    )
+    client = MagicMock()
+    client.__aenter__ = AsyncMock(return_value=client)
+    client.__aexit__ = AsyncMock(return_value=False)
+    client.post = AsyncMock(return_value=_FakeHttpResponse(json.dumps(payload)))
+    with patch.object(_main_module.httpx, "AsyncClient", return_value=client):
+        if mode == "recall":
+            assert await _main_module._generate_daily_recall_material("English", "B1", "Meeting", [])
+        else:
+            assert await _generate_pool("English", "Chinese")
+    request = client.post.await_args.kwargs["json"]
+    assert request["model"] == model
+    if model.startswith("qwen3.8-flash"):
+        assert request["enable_thinking"] is False
+    else:
+        assert "enable_thinking" not in request
+
+
 def meeting_context(user_id):
     return {
         "id": user_id,
