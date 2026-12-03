@@ -683,10 +683,11 @@ export const aiAPI = {
     return handleResponse(response);
   },
 
-  async getDailyQuestionPool() {
+  async getDailyQuestionPool({ signal } = {}) {
     const response = await fetch(`${API_BASE_URL}/ai/daily-question/pool`, {
       headers: getAuthHeaders(),
       credentials: 'include',
+      signal,
     });
     if (response.status === 403) {
       const err = new Error('pro_required');
@@ -696,12 +697,12 @@ export const aiAPI = {
     return handleResponse(response);
   },
 
-  async selectDailyQuestion(index) {
+  async selectDailyQuestion(index, poolVersion) {
     const response = await fetch(`${API_BASE_URL}/ai/daily-question/select`, {
       method: 'POST',
       headers: { ...getAuthHeaders(), 'Content-Type': 'application/json' },
       credentials: 'include',
-      body: JSON.stringify({ index }),
+      body: JSON.stringify({ index, pool_version: poolVersion }),
     });
     if (response.status === 403) {
       const err = new Error('pro_required');

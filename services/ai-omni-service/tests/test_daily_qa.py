@@ -6,10 +6,7 @@ Scope:
 - Redis key lifecycle: first /daily-question → generate + write; second call → cache hit
 - [DAILY_QA_PASSED] marker detection in AI reply → Redis write + WebSocket push
 
-NOTE: Implementation is in progress (tasks #4 F2-1 + #6 F2-3). Tests use defensive
-imports with pytest.mark.skipif so this file commits cleanly before impl lands.
-All external deps (dashscope, redis) are stubbed via sys.modules / unittest.mock;
-no live services required.
+Provider and Redis calls use local test doubles.
 """
 import asyncio
 import json
@@ -21,58 +18,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 
-# =========================================================================
-# Path + stub external modules
-# =========================================================================
-
-_HERE = os.path.dirname(__file__)
-sys.path.insert(0, os.path.join(_HERE, ".."))
-sys.path.insert(0, os.path.join(_HERE, "..", "app"))
-
-
-def _install_stub(name: str, module: types.ModuleType) -> None:
-    if name not in sys.modules:
-        sys.modules[name] = module
-
-
-# --- stub dashscope -------------------------------------------------------
-_ds = types.ModuleType("dashscope")
-
-
-class _Generation:
-    @staticmethod
-    def call(*args, **kwargs):
-        raise RuntimeError("stub: override with patch in tests")
-
-
-_ds.Generation = _Generation
-_ds.api_key = None
-# main.py imports from dashscope.audio.qwen_omni at module load time — stub
-# enough of the package tree so `from dashscope.audio.qwen_omni import ...` works.
-_ds_audio = types.ModuleType("dashscope.audio")
-_ds_qwen_omni = types.ModuleType("dashscope.audio.qwen_omni")
-
-
-class _OmniStub:  # catch-all placeholder
-    pass
-
-
-_ds_qwen_omni.OmniRealtimeCallback = _OmniStub
-_ds_qwen_omni.OmniRealtimeConversation = _OmniStub
-_ds_qwen_omni.MultiModality = _OmniStub
-_ds_qwen_omni.AudioFormat = _OmniStub
-_ds.audio = _ds_audio
-_ds_audio.qwen_omni = _ds_qwen_omni
-_install_stub("dashscope", _ds)
-_install_stub("dashscope.audio", _ds_audio)
-_install_stub("dashscope.audio.qwen_omni", _ds_qwen_omni)
-
-# main.py refuses to start without an API key — satisfy that check for tests.
-os.environ.setdefault("QWEN3_OMNI_API_KEY", "test-key")
-
-# --- stub redis / redis.asyncio ------------------------------------------
-_redis_mod = types.ModuleType("redis")
-_redis_async = types.ModuleType("redis.asyncio")
+sys.path.insert(0, os.path.dirname(__file__))
+from _omni_stubs import load_main
 
 
 class _FakeRedis:
@@ -81,6 +28,13 @@ class _FakeRedis:
     def __init__(self):
         self._store = {}
         self._ttl = {}
+        self._locks = {}
+
+    def lock(self, key, **options):
+        return self._locks.setdefault(key, asyncio.Lock())
+
+    def pipeline(self):
+        return _FakePipeline(self)
 
     async def get(self, key):
         return self._store.get(key)
@@ -113,9 +67,10 @@ class _FakeRedis:
         stop = None if end == -1 else end + 1
         return list(values[start:stop])
 
-    async def lpush(self, key, value):
+    async def lpush(self, key, *items):
         values = self._store.setdefault(key, [])
-        values.insert(0, value)
+        for value in items:
+            values.insert(0, value)
         return len(values)
 
     async def ltrim(self, key, start, end):
@@ -129,33 +84,30 @@ class _FakeRedis:
         return True
 
 
-_redis_async.Redis = _FakeRedis
-_redis_async.from_url = lambda *a, **kw: _FakeRedis()
-_redis_mod.asyncio = _redis_async
-_install_stub("redis", _redis_mod)
-_install_stub("redis.asyncio", _redis_async)
+class _FakePipeline:
+    def __init__(self, redis):
+        self.redis = redis
+        self.commands = []
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *args):
+        pass
+
+    def __getattr__(self, name):
+        def enqueue(*args):
+            self.commands.append((getattr(self.redis, name), args))
+        return enqueue
+
+    async def execute(self):
+        return [await command(*args) for command, args in self.commands]
 
 
-# =========================================================================
-# Defensive import of impl surface
-# =========================================================================
-
-_IMPL_AVAILABLE = False
-_generate_pool = None
-_main_module = None
-
-try:
-    import main as _main_module  # type: ignore
-    # Candidate symbols — adapt as impl stabilises
-    _generate_pool = getattr(_main_module, "_generate_daily_question_pool", None)
-    _IMPL_AVAILABLE = _generate_pool is not None
-except Exception as _imp_err:  # noqa: BLE001
-    _IMPORT_ERROR = _imp_err
-
-skip_if_no_impl = pytest.mark.skipif(
-    not _IMPL_AVAILABLE,
-    reason="daily_qa impl not yet landed (tasks #4 F2-1 / #6 F2-3 pending)",
-)
+_main_module = load_main()
+_generate_pool = _main_module._generate_daily_question_pool
+_IMPL_AVAILABLE = True
+skip_if_no_impl = pytest.mark.skipif(not _IMPL_AVAILABLE, reason="daily QA unavailable")
 
 
 # =========================================================================
@@ -200,6 +152,12 @@ class _FakeAsyncClient:
 
     async def __aexit__(self, *args):
         return False
+
+    async def get(self, *args, **kwargs):
+        return MagicMock(status_code=200, json=lambda: {"data": {"messages": []}})
+
+    async def aclose(self):
+        pass
 
     async def post(self, *args, **kwargs):
         if self.error:
@@ -251,84 +209,136 @@ class TestGenerateDailyQuestionPool:
         assert result[0]["question_text"] == "Q1"
 
     @pytest.mark.asyncio
-    async def test_llm_failure_falls_back_to_hardcoded_pool(self):
-        with _mock_llm(error=RuntimeError("boom")):
-            result = await _maybe_await(_generate_pool(
-                target_language="English", native_language="Chinese", count=3,
-            ))
-        # Must still return a non-empty list (hardcoded fallback)
-        assert isinstance(result, list)
-        assert len(result) >= 1
-        assert all("question_text" in q for q in result)
-
-    @pytest.mark.asyncio
-    async def test_malformed_llm_output_falls_back(self):
-        with _mock_llm("<<not json>>"):
-            result = await _maybe_await(_generate_pool(
-                target_language="English", native_language="Chinese", count=3,
-            ))
-        assert isinstance(result, list)
-        assert len(result) >= 1
+    async def test_provider_failure_uses_generic_pool_only_when_allowed(self):
+        with _mock_llm(error=RuntimeError("provider unavailable")):
+            assert await _generate_pool("Japanese", "Chinese") == []
+            assert await _generate_pool("Japanese", "Chinese", allow_fallback=True)
 
 
-# =========================================================================
-# 2. Redis cache lifecycle — GET /daily-question
-# =========================================================================
+def meeting_context(user_id):
+    return {
+        "id": user_id,
+        "native_language": "Chinese",
+        "active_goal": {
+            "id": 7, "target_language": "Japanese", "target_level": "Intermediate",
+            "scenarios": [
+                {"title": "駅で道を聞く", "tasks": [{"text": "Ask directions", "status": "completed"}]},
+                {"title": "経営会議", "tasks": [
+                    {"id": 4, "text": "提案を説明する", "status": "in_progress",
+                     "score": 3, "scoring_generation": 2},
+                ]},
+            ],
+        },
+    }
 
 
-@pytest.mark.skipif(
-    not _IMPL_AVAILABLE,
-    reason="/daily-question endpoint impl pending (task #4 F2-1)",
-)
 class TestDailyQuestionRedisLifecycle:
-    """
-    Contract (design): on GET /daily-question
-      - If redis has `daily_qa_pool:{user_id}:{lang}:{date}` → return cached pool
-      - Else → call _generate_daily_question_pool() → SETEX with ~48h TTL → return pool
+    @pytest.mark.parametrize("generation_ok", [True, False])
+    def test_direct_websocket_uses_meeting_material_or_retry_event(self, fake_redis, user_id, generation_ok):
+        from fastapi.testclient import TestClient
 
-    These are contract-level tests: we exercise the pool-generation call and the
-    redis read/write pattern via a FakeRedis stub. When the endpoint wraps both in
-    a coroutine (e.g. handle_daily_question(redis, user_id)), bind the name below.
-    """
+        main = _main_module
+        context = meeting_context(user_id)
+        question = "会議でどの投資案を提案しますか？"
+        fallback = main._fallback_by_language("Japanese")[:1]
+        provider = AsyncMock(return_value=[{"question_text": question}] if generation_ok else fallback)
+        with patch.object(main, "check_token_access", AsyncMock()), \
+             patch.object(main, "check_access", AsyncMock(return_value={"membership": {"status": "active"}})), \
+             patch.object(main, "get_user_context", AsyncMock(return_value=context)), \
+             patch.object(main, "_get_redis_client", return_value=fake_redis), \
+             patch.object(main, "_generate_daily_question_pool", provider), \
+             patch.object(main, "connect_with_retry", AsyncMock(side_effect=RuntimeError("mock transport"))), \
+             _mock_llm():
+            with TestClient(main.app).websocket_connect(
+                "/stream?mode=daily_qa&sessionId=direct-entry", headers={"Authorization": "Bearer test"},
+            ) as websocket:
+                event = websocket.receive_json()
+        if generation_ok:
+            assert event["type"] == "daily_qa_ready"
+            assert event["payload"]["question_text"] == question
+        else:
+            assert event == {"type": "daily_qa_unavailable"}
+        assert "経営会議" in provider.await_args.kwargs["progress_context"]
 
     @pytest.mark.asyncio
-    async def test_first_call_generates_and_caches(self, fake_redis, user_id, today_iso):
-        handler = getattr(_main_module, "handle_daily_question", None)
-        if handler is None:
-            pytest.skip("handle_daily_question() not yet exposed")
-
-        pool = [{"question_text": "Q1", "lang": "en"}]
-        with _mock_llm(json.dumps(pool)):
-            result = await _maybe_await(handler(redis=fake_redis, user_id=user_id,
-                                                target_language="English",
-                                                native_language="Chinese"))
-
-        # Cache was populated
-        key_candidates = [f"daily_qa_pool:{user_id}:english:{today_iso}"]
-        assert any(k in fake_redis._store for k in key_candidates), \
-            f"expected one of {key_candidates} in redis; have {list(fake_redis._store)}"
-        assert isinstance(result, (list, dict))
+    async def test_concurrent_reads_ignore_legacy_pool_and_pin_the_session(self, fake_redis, user_id, today_iso):
+        handle = _main_module.handle_daily_question
+        context = meeting_context(user_id)
+        legacy_key = f"daily_qa_pool:{user_id}:japanese:{today_iso}"
+        await fake_redis.setex(legacy_key, 3600, json.dumps(_main_module._fallback_by_language("Japanese")))
+        original = {"question_text": "【来期の投資をどう提案しますか？】", "reference_answer": "我建议优先投入研发。"}
+        new = {"question_text": "別の予算案をどう説明しますか？"}
+        generate = AsyncMock(side_effect=[[original], [new]])
+        with patch.object(_main_module, "_generate_daily_question_pool", generate):
+            rest, websocket = await asyncio.gather(
+                handle(fake_redis, context), handle(fake_redis, context, session_id="first"),
+            )
+            assert rest == websocket
+            assert rest["question_text"] == "来期の投資をどう提案しますか？"
+            generate.assert_awaited_once()
+            prompt = generate.await_args.kwargs["progress_context"]
+            assert "経営会議" in prompt and "駅で道を聞く" not in prompt
+            context["active_goal"]["scenarios"][1]["tasks"][0]["score"] = 6
+            assert await handle(fake_redis, context, session_id="first") == rest
+            assert (await handle(fake_redis, context, session_id="next"))["question_text"] == new["question_text"]
 
     @pytest.mark.asyncio
-    async def test_second_call_hits_cache_no_llm(self, fake_redis, user_id, today_iso):
-        handler = getattr(_main_module, "handle_daily_question", None)
-        if handler is None:
-            pytest.skip("handle_daily_question() not yet exposed")
+    async def test_active_goal_provider_failure_is_retryable_and_keeps_completion(self, fake_redis, user_id, today_iso):
+        from fastapi import HTTPException
 
-        cached = [{"question_text": "cached Q", "lang": "en"}]
-        await fake_redis.setex(f"daily_qa_pool:{user_id}:english:{today_iso}",
-                               48 * 3600, json.dumps(cached))
+        context = meeting_context(user_id)
+        passed_key = f"daily_qa_passed:{user_id}:{today_iso}"
+        await fake_redis.setex(passed_key, 3600, "1")
+        request = MagicMock(cookies={"accessToken": "test"}, headers={})
+        with patch.object(_main_module, "get_user_context", AsyncMock(return_value=context)), \
+             patch.object(_main_module, "_get_redis_client", return_value=fake_redis), \
+             _mock_llm("not valid json"), pytest.raises(HTTPException) as error:
+            await _main_module.daily_question_endpoint(request, MagicMock(headers={}))
+        assert error.value.status_code == 503
+        assert set(fake_redis._store) == {passed_key}
 
-        call_spy = MagicMock(side_effect=AssertionError("LLM must NOT be called on cache hit"))
-        with patch.object(_main_module.httpx, "AsyncClient", call_spy):
-            result = await _maybe_await(handler(redis=fake_redis, user_id=user_id,
-                                                target_language="English",
-                                                native_language="Chinese"))
+    @pytest.mark.asyncio
+    async def test_same_language_goal_change_rejects_old_pool_version(self, fake_redis, user_id):
+        from fastapi import HTTPException
 
-        call_spy.assert_not_called()
-        # Result contains the cached Q
-        blob = json.dumps(result, ensure_ascii=False, default=str)
-        assert "cached Q" in blob
+        handle = _main_module.handle_daily_question
+        context = meeting_context(user_id)
+        generate = AsyncMock(side_effect=[
+            [{"question_text": "Question one?"}, {"question_text": "Question two?"}],
+            [{"question_text": "Question three?"}, {"question_text": "Question four?"}],
+        ])
+        with patch.object(_main_module, "_generate_daily_question_pool", generate):
+            old_pool = await handle(fake_redis, context, action="pool")
+            context["active_goal"]["id"] = 8
+            new_pool = await handle(fake_redis, context, action="pool")
+            with pytest.raises(HTTPException) as error:
+                await handle(fake_redis, context, action="select", index=1, pool_version=old_pool["pool_version"])
+            assert error.value.status_code == 409
+            selected = await handle(fake_redis, context, action="select", index=1, pool_version=new_pool["pool_version"])
+        assert selected["question_text"] == "Question four?"
+        assert generate.await_count == 2
+
+    @pytest.mark.asyncio
+    async def test_exhausted_pool_regenerates_and_filters_recent_normalized_questions(self, fake_redis, user_id, today_iso):
+        from fastapi import HTTPException
+
+        handle = _main_module.handle_daily_question
+        context = meeting_context(user_id)
+        passed_key = f"daily_qa_passed:{user_id}:{today_iso}"
+        await fake_redis.setex(passed_key, 3600, "1")
+        generate = AsyncMock(side_effect=[
+            [{"question_text": "Ｑ one?"}, {"question_text": "Q two?"}],
+            [{"question_text": "q ONE！"}, {"question_text": "Q three?"}, {"question_text": "q THREE!"}],
+            [{"question_text": "Q THREE!"}],
+        ])
+        with patch.object(_main_module, "_generate_daily_question_pool", generate):
+            await handle(fake_redis, context)
+            assert (await handle(fake_redis, context, action="change"))["question_text"] == "Q two?"
+            assert (await handle(fake_redis, context, action="change"))["question_text"] == "Q three?"
+            with pytest.raises(HTTPException):
+                await handle(fake_redis, context, action="change")
+            assert (await handle(fake_redis, context, action="re-answer"))["question_text"] == "Q three?"
+            assert await fake_redis.get(passed_key) == "1"
 
 
 # =========================================================================
@@ -414,35 +424,19 @@ class TestDailyQaPassedMarker:
 
 
 class TestProgressAwareDailyMaterial:
-    def test_progress_context_contains_pending_and_completed_tasks(self):
-        build = getattr(_main_module, "_build_learning_progress_context")
-        context = build({
-            "active_goal": {
-                "target_level": "Intermediate",
-                "current_proficiency": 42,
-                "scenarios": [{
-                    "title": "Restaurant",
-                    "tasks": [
-                        {"text": "Order dinner", "status": "completed", "score": 9},
-                        {"text": "Ask for the bill", "status": "in_progress", "score": 5},
-                    ],
-                }],
-            },
-        })
-        assert "Ask for the bill" in context
-        assert "Order dinner" in context
-        assert "Current proficiency: 42" in context
-
-    def test_daily_seed_is_stable_and_date_sensitive(self):
-        pick = getattr(_main_module, "_daily_seeded_index")
-        assert pick("u1", "2026-07-31", "goal-a", 10) == pick(
-            "u1", "2026-07-31", "goal-a", 10
-        )
-        samples = {
-            pick("u1", f"2026-08-{day:02d}", "goal-a", 10)
-            for day in range(1, 8)
-        }
-        assert len(samples) > 1
+    def test_progress_context_prefers_pending_and_rotates_completed(self):
+        context = meeting_context("user-1")
+        build = _main_module.PracticeContext.from_user
+        pending = build(context, "2026-12-03")
+        assert pending.scenario == "経営会議"
+        assert "提案を説明する" in pending.prompt
+        task = context["active_goal"]["scenarios"][1]["tasks"][0]
+        task["scoring_generation"] = 3
+        assert build(context, "2026-12-03").revision != pending.revision
+        task["status"] = "completed"
+        assert {
+            build(context, "2026-12-03", variant=variant).scenario for variant in (0, 1)
+        } == {"駅で道を聞く", "経営会議"}
 
     def test_daily_recall_parser_splits_paragraph_and_caps_three_sentences(self):
         parse = getattr(_main_module, "_parse_daily_recall_text")
@@ -480,47 +474,35 @@ class TestProgressAwareDailyMaterial:
         ]
 
     @pytest.mark.asyncio
-    async def test_daily_recall_is_cached_and_avoids_today_question(
-        self, fake_redis, user_id
-    ):
-        handle = getattr(_main_module, "handle_daily_recall")
-        user_context = {
-            "id": user_id,
-            "native_language": "Chinese",
-            "active_goal": {
-                "id": 7,
-                "target_language": "Japanese",
-                "target_level": "Intermediate",
-                "scenarios": [{
-                    "title": "食事",
-                    "tasks": [{"text": "注文する", "status": "in_progress"}],
-                }],
-            },
-        }
+    async def test_daily_recall_is_cached_and_avoids_questions(self, fake_redis, user_id):
+        context = meeting_context(user_id)
         generated = {
-            "topic": "週末の予定",
-            "sentences": ["土曜日に友達と会います。", "一緒に昼ご飯を食べます。", "午後は映画を見ます。"],
+            "topic": "【経営会議】",
+            "sentences": ["【来期の予算を提案します。】", "—《主な理由は二つです。》", "<最初に人件費を確認します。>"],
         }
         generate = AsyncMock(return_value=generated)
-        question = AsyncMock(return_value="好きな料理は何ですか？")
-        with patch.object(_main_module, "_generate_daily_recall_material", generate), \
-             patch.object(_main_module, "_get_cached_daily_question_text", question):
-            first = await handle(fake_redis, user_context, variant=0)
-            second = await handle(fake_redis, user_context, variant=0)
-
+        await fake_redis.lpush(f"daily_qa_history:{user_id}", "来期の予算はいくらですか？")
+        with patch.object(_main_module, "_generate_daily_recall_material", generate):
+            first, second = await asyncio.gather(
+                _main_module.handle_daily_recall(fake_redis, context),
+                _main_module.handle_daily_recall(fake_redis, context),
+            )
         assert first == second
-        assert first["sentences"] == generated["sentences"]
+        assert first["sentences"] == ["来期の予算を提案します。", "主な理由は二つです。", "最初に人件費を確認します。"]
+        assert first["scenario"] == first["topic"] == "経営会議"
         generate.assert_awaited_once()
-        avoid = generate.await_args.args[3]
-        assert "好きな料理は何ですか？" in avoid
+        assert "来期の予算はいくらですか？" in generate.await_args.args[3]
 
     @pytest.mark.asyncio
     async def test_truncated_legacy_and_damaged_current_cache_regenerate(self, fake_redis, user_id):
-        context = {"id": user_id, "active_goal": {"id": 7, "target_language": "Japanese"}}
+        context = meeting_context(user_id)
         suffix = f"{user_id}:7:{_main_module._lang_cache_slug('Japanese')}:{_main_module._today_utc_str()}:2"
         broken = {"sentences": ["「承知しました。", "」", "次に進みます。"]}
         for version in ("v3", "v4"):
             await fake_redis.setex(f"daily_recall:{version}:{suffix}", 3600, json.dumps(broken))
+        date = _main_module._today_utc_str()
+        key = _main_module.PracticeContext.from_user(context, date, variant=2).key("recall", date)
+        await fake_redis.setex(f"{key}:2", 3600, json.dumps(broken))
         material = {"topic": "進捗", "sentences": ["「承知しました。」", "次に進みます。", "ご確認ください。"]}
         with patch.object(_main_module, "_generate_daily_recall_material", AsyncMock(return_value=material)) as generate:
             fresh = await _main_module.handle_daily_recall(fake_redis, context, 2)
@@ -535,15 +517,7 @@ class TestProgressAwareDailyMaterial:
         self, fake_redis, user_id
     ):
         handle = getattr(_main_module, "handle_daily_recall")
-        user_context = {
-            "id": user_id,
-            "active_goal": {
-                "id": 7,
-                "target_language": "English",
-                "target_level": "Beginner",
-                "scenarios": [],
-            },
-        }
+        user_context = meeting_context(user_id)
         generate = AsyncMock(side_effect=[
             {"topic": "A", "sentences": ["A1", "A2", "A3"]},
             # The model ignores the avoid list once; the handler must reject
@@ -551,15 +525,41 @@ class TestProgressAwareDailyMaterial:
             {"topic": "A again", "sentences": ["A1", "A2", "A3"]},
             {"topic": "B", "sentences": ["B1", "B2", "B3"]},
         ])
-        question = AsyncMock(return_value="Q")
-        with patch.object(_main_module, "_generate_daily_recall_material", generate), \
-             patch.object(_main_module, "_get_cached_daily_question_text", question):
+        with patch.object(_main_module, "_generate_daily_recall_material", generate):
             first = await handle(fake_redis, user_context, variant=0)
             changed = await handle(fake_redis, user_context, variant=1)
 
         assert first["sentences"] != changed["sentences"]
         assert changed["sentences"] == ["B1", "B2", "B3"]
         assert generate.await_count == 3
+
+    @pytest.mark.asyncio
+    async def test_daily_recall_keeps_fresh_candidates_from_a_mixed_variant(self, fake_redis, user_id):
+        context = meeting_context(user_id)
+        await fake_redis.lpush(f"daily_recall_history:{user_id}", "まず全体の予算を確認します。")
+        candidates = {
+            "topic": "経営会議",
+            "sentences": [
+                "【まず全体の予算を確認します！】",
+                "来期の費用を見直します。",
+                "研究費は維持しましょう。",
+                "改訂案を明日共有します。",
+                "承認は来週にお願いします。",
+            ],
+        }
+        with _mock_llm(json.dumps(candidates)):
+            next_set = await _main_module.handle_daily_recall(fake_redis, context, variant=1)
+        assert next_set["sentences"] == candidates["sentences"][1:4]
+
+    @pytest.mark.asyncio
+    async def test_daily_recall_retries_transient_failure_with_a_fresh_angle(self, fake_redis, user_id):
+        context = meeting_context(user_id)
+        fresh = ["設備を更新します。", "見積もりを比較します。", "金曜日に案を共有します。"]
+        generator = AsyncMock(side_effect=[{}, {"topic": "経営会議", "sentences": fresh}])
+        with patch.object(_main_module, "_generate_daily_recall_material", generator):
+            next_set = await _main_module.handle_daily_recall(fake_redis, context, variant=1)
+        assert next_set["sentences"] == fresh
+        assert [call.args[-1] for call in generator.await_args_list] == [2, 3]
 
 
 class TestSceneProgressWithoutMedia:
@@ -917,99 +917,6 @@ class TestDailyQaReAnswerHelpers:
     """Covers `_advance_daily_qa_pool` + `_assert_pro` introduced in task #13."""
 
     @pytest.mark.asyncio
-    async def test_change_question_advances_index(self, fake_redis, user_id, today_iso):
-        advance = getattr(_main_module, "_advance_daily_qa_pool", None)
-        if advance is None:
-            pytest.skip("_advance_daily_qa_pool() not yet exposed")
-
-        pool = [
-            {"question_text": "Q1", "lang": "en"},
-            {"question_text": "Q2", "lang": "en"},
-            {"question_text": "Q3", "lang": "en"},
-        ]
-        cache_key = f"daily_qa_pool:{user_id}:english:{today_iso}"
-        await fake_redis.setex(
-            cache_key, 48 * 3600,
-            json.dumps({"pool": pool, "index": 0, "picked": pool[0]}),
-        )
-
-        # First advance → Q2
-        picked = await _maybe_await(advance(
-            fake_redis, user_id, today_iso,
-            target_language="English", native_language="Chinese",
-        ))
-        assert picked["question_text"] == "Q2"
-        stored = json.loads(fake_redis._store[cache_key])
-        assert stored["index"] == 1
-        assert stored["picked"]["question_text"] == "Q2"
-
-        # Second advance → Q3
-        picked = await _maybe_await(advance(
-            fake_redis, user_id, today_iso,
-            target_language="English", native_language="Chinese",
-        ))
-        assert picked["question_text"] == "Q3"
-
-    @pytest.mark.asyncio
-    async def test_change_question_wraps_on_exhaustion(self, fake_redis, user_id, today_iso):
-        advance = getattr(_main_module, "_advance_daily_qa_pool", None)
-        if advance is None:
-            pytest.skip("_advance_daily_qa_pool() not yet exposed")
-
-        pool = [
-            {"question_text": "Q1", "lang": "en"},
-            {"question_text": "Q2", "lang": "en"},
-        ]
-        cache_key = f"daily_qa_pool:{user_id}:english:{today_iso}"
-        # Seed at last index (1); next advance should wrap back to 0
-        await fake_redis.setex(
-            cache_key, 48 * 3600,
-            json.dumps({"pool": pool, "index": 1, "picked": pool[1]}),
-        )
-
-        picked = await _maybe_await(advance(
-            fake_redis, user_id, today_iso,
-            target_language="English", native_language="Chinese",
-        ))
-        assert picked["question_text"] == "Q1"
-        stored = json.loads(fake_redis._store[cache_key])
-        assert stored["index"] == 0
-
-    @pytest.mark.asyncio
-    async def test_legacy_cache_shape_migrates(self, fake_redis, user_id, today_iso):
-        """Old cache format (single dict with question_text) must be wrapped into new shape."""
-        advance = getattr(_main_module, "_advance_daily_qa_pool", None)
-        if advance is None:
-            pytest.skip("_advance_daily_qa_pool() not yet exposed")
-
-        cache_key = f"daily_qa_pool:{user_id}:english:{today_iso}"
-        # Legacy shape — single picked dict
-        legacy = {"question_text": "legacy Q", "lang": "en"}
-        await fake_redis.setex(cache_key, 48 * 3600, json.dumps(legacy))
-
-        # Pool only has 1 item → impl should regenerate a fresh pool via LLM
-        fresh_pool = [
-            {"question_text": "fresh Q1", "lang": "en"},
-            {"question_text": "fresh Q2", "lang": "en"},
-            {"question_text": "fresh Q3", "lang": "en"},
-        ]
-        with _mock_llm(json.dumps(fresh_pool)):
-            picked = await _maybe_await(advance(
-                fake_redis, user_id, today_iso,
-                target_language="English", native_language="Chinese",
-            ))
-
-        # Cache is now in new shape
-        stored = json.loads(fake_redis._store[cache_key])
-        assert isinstance(stored, dict)
-        assert "pool" in stored and isinstance(stored["pool"], list)
-        assert "index" in stored and isinstance(stored["index"], int)
-        assert "picked" in stored and isinstance(stored["picked"], dict)
-        # The legacy question must still be represented in pool[0]
-        assert stored["pool"][0]["question_text"] == "legacy Q"
-        # Advance moved off legacy entry
-        assert picked["question_text"] != "legacy Q"
-
     @pytest.mark.asyncio
     async def test_re_answer_clears_passed_key_via_delete(self, fake_redis, user_id, today_iso):
         """Smoke: deleting the passed key is a plain redis op — covered here directly."""
@@ -1050,215 +957,6 @@ class TestDailyQaReAnswerHelpers:
             assert_pro(None)
 
 
-# =========================================================================
-# 5. get_daily_question_pool — format and count
-# =========================================================================
-
-
-@skip_if_no_impl
-class TestGetDailyQuestionPool:
-
-    @pytest.mark.asyncio
-    async def test_cache_hit_returns_pool_without_llm(self, fake_redis, user_id, today_iso):
-        get_pool = getattr(_main_module, "get_daily_question_pool", None)
-        if get_pool is None:
-            pytest.skip("get_daily_question_pool() not yet exposed")
-
-        pool = [
-            {"question_text": "Q1", "lang": "en", "reference_answer": "A1"},
-            {"question_text": "Q2", "lang": "en", "reference_answer": "A2"},
-            {"question_text": "Q3", "lang": "en", "reference_answer": "A3"},
-        ]
-        cache_key = f"daily_qa_pool:{user_id}:english:{today_iso}"
-        await fake_redis.setex(cache_key, 48 * 3600,
-                               json.dumps({"pool": pool, "index": 0, "picked": pool[0]}))
-
-        call_spy = MagicMock(side_effect=AssertionError("LLM should not be called"))
-        with patch.object(_main_module.httpx, "AsyncClient", call_spy):
-            result = await _maybe_await(get_pool(
-                redis=fake_redis, user_id=user_id,
-                target_language="English", native_language="Chinese", count=3,
-            ))
-
-        call_spy.assert_not_called()
-        assert len(result) == 3
-        assert all("question_text" in q for q in result)
-        assert all("index" in q for q in result)
-
-    @pytest.mark.asyncio
-    async def test_result_format_has_required_fields(self, fake_redis, user_id, today_iso):
-        get_pool = getattr(_main_module, "get_daily_question_pool", None)
-        if get_pool is None:
-            pytest.skip("get_daily_question_pool() not yet exposed")
-
-        pool = [{"question_text": "Q1", "lang": "en", "reference_answer": "A1"}]
-        cache_key = f"daily_qa_pool:{user_id}:english:{today_iso}"
-        await fake_redis.setex(cache_key, 48 * 3600,
-                               json.dumps({"pool": pool, "index": 0, "picked": pool[0]}))
-
-        result = await _maybe_await(get_pool(
-            redis=fake_redis, user_id=user_id,
-            target_language="English", native_language="Chinese", count=1,
-        ))
-
-        item = result[0]
-        assert "question_text" in item
-        assert "reference_answer" in item
-        assert "lang" in item
-        assert "index" in item
-        assert item["index"] == 0
-
-    @pytest.mark.asyncio
-    async def test_count_truncates_result(self, fake_redis, user_id, today_iso):
-        get_pool = getattr(_main_module, "get_daily_question_pool", None)
-        if get_pool is None:
-            pytest.skip("get_daily_question_pool() not yet exposed")
-
-        pool = [
-            {"question_text": f"Q{i}", "lang": "en", "reference_answer": f"A{i}"}
-            for i in range(10)
-        ]
-        cache_key = f"daily_qa_pool:{user_id}:english:{today_iso}"
-        await fake_redis.setex(cache_key, 48 * 3600,
-                               json.dumps({"pool": pool, "index": 0, "picked": pool[0]}))
-
-        result = await _maybe_await(get_pool(
-            redis=fake_redis, user_id=user_id,
-            target_language="English", native_language="Chinese", count=3,
-        ))
-
-        assert len(result) == 3
-
-
-# =========================================================================
-# 6. POST /daily-question/select — endpoint contract
-# =========================================================================
-
-
-@pytest.mark.skipif(
-    not _IMPL_AVAILABLE,
-    reason="daily_question_select_endpoint impl pending",
-)
-class TestDailyQuestionSelectEndpoint:
-    """Test the /daily-question/select handler by invoking it directly with a
-    mocked Request. Avoids httpx.AsyncClient + FastAPI TestClient because
-    httpx is unavailable in some test environments (the existing test file
-    stubs dashscope/redis only). Direct invocation exercises the same logic.
-    """
-
-    PRO_USER = {"id": "u_pro_42", "subscription_status": "active"}
-
-    @staticmethod
-    def _mock_request(body: dict):
-        req = MagicMock()
-        req.cookies = {"accessToken": "fake.jwt.token"}
-        req.headers = {}
-
-        async def _json():
-            return body
-
-        req.json = _json
-        return req
-
-    def _patch_deps(self, fake_redis):
-        """Patch get_user_context + _assert_pro + _get_redis_client.
-
-        Returns a context-manager-like object (use `with`) so each test gets a
-        clean patch scope.
-        """
-        async def _get_ctx(_token):
-            return self.PRO_USER
-
-        return (
-            patch.object(_main_module, "get_user_context", side_effect=_get_ctx),
-            patch.object(_main_module, "_assert_pro", lambda u: None),
-            patch.object(_main_module, "_get_redis_client", return_value=fake_redis),
-        )
-
-    @pytest.mark.asyncio
-    async def test_valid_index_returns_200_and_picked(self, fake_redis, today_iso):
-        endpoint = getattr(_main_module, "daily_question_select_endpoint", None)
-        if endpoint is None:
-            pytest.skip("daily_question_select_endpoint not yet exposed")
-
-        user_id = self.PRO_USER["id"]
-        cache_key = f"daily_qa_pool:{user_id}:english:{today_iso}"
-        pool = [
-            {"question_text": f"Q{i}", "lang": "en", "reference_answer": f"A{i}"}
-            for i in range(3)
-        ]
-        await fake_redis.setex(
-            cache_key, 48 * 3600,
-            json.dumps({"pool": pool, "index": 0, "picked": pool[0]}),
-        )
-
-        p1, p2, p3 = self._patch_deps(fake_redis)
-        with p1, p2, p3:
-            resp = await endpoint(self._mock_request({"index": 2}))
-
-        assert "data" in resp
-        data = resp["data"]
-        assert data["question_text"] == "Q2"
-        assert data["reference_answer"] == "A2"
-        assert data["lang"] == "en"
-        assert data["passed"] is False
-        # Cache mutated to new index
-        stored = json.loads(fake_redis._store[cache_key])
-        assert stored["index"] == 2
-        assert stored["picked"]["question_text"] == "Q2"
-
-    @pytest.mark.asyncio
-    async def test_index_out_of_range_returns_400(self, fake_redis, today_iso):
-        endpoint = getattr(_main_module, "daily_question_select_endpoint", None)
-        if endpoint is None:
-            pytest.skip("daily_question_select_endpoint not yet exposed")
-
-        from fastapi import HTTPException
-
-        user_id = self.PRO_USER["id"]
-        cache_key = f"daily_qa_pool:{user_id}:english:{today_iso}"
-        pool = [{"question_text": "only", "lang": "en", "reference_answer": ""}]
-        await fake_redis.setex(
-            cache_key, 48 * 3600,
-            json.dumps({"pool": pool, "index": 0, "picked": pool[0]}),
-        )
-
-        p1, p2, p3 = self._patch_deps(fake_redis)
-        with p1, p2, p3:
-            # Above pool size
-            with pytest.raises(HTTPException) as ei:
-                await endpoint(self._mock_request({"index": 99}))
-            assert ei.value.status_code == 400
-            # Negative index
-            with pytest.raises(HTTPException) as ei:
-                await endpoint(self._mock_request({"index": -1}))
-            assert ei.value.status_code == 400
-
-    @pytest.mark.asyncio
-    async def test_no_cache_returns_404(self, fake_redis):
-        endpoint = getattr(_main_module, "daily_question_select_endpoint", None)
-        if endpoint is None:
-            pytest.skip("daily_question_select_endpoint not yet exposed")
-
-        from fastapi import HTTPException
-
-        # FakeRedis empty — no cached pool for this user
-        p1, p2, p3 = self._patch_deps(fake_redis)
-        with p1, p2, p3:
-            with pytest.raises(HTTPException) as ei:
-                await endpoint(self._mock_request({"index": 0}))
-        assert ei.value.status_code == 404
-
-
-# =========================================================================
-# 7. _is_daily_qa_injection — vuln 2.1 prompt-injection / pass-gaming guard
-# =========================================================================
-
-
-@pytest.mark.skipif(
-    not _IMPL_AVAILABLE,
-    reason="_is_daily_qa_injection impl pending (vuln 2.1)",
-)
 class TestDailyQaInjectionGuard:
     """Veto daily-QA auto-pass when the USER's transcript is a meta/injection
     request that coaxes the AI into echoing a pass keyword/marker (paywall

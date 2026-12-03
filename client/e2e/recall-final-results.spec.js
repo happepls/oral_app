@@ -2,7 +2,7 @@ const { test, expect } = require('@playwright/test');
 const { installManualRecorder } = require('./fixtures/manual-recall-recorder');
 
 const target = '「承知しました。」';
-async function setup(page, fallback = false) {
+async function setup(page, { fallback = false, completed = false } = {}) {
   await installManualRecorder(page);
   const user = { id: 'recall-final-fixture', nickname: 'Recall', native_language: 'Chinese', target_language: 'jp' };
   await page.addInitScript(({ user }) => {
@@ -11,8 +11,10 @@ async function setup(page, fallback = false) {
   }, { user });
   await page.route(/tawk\.to|stripe\.com|dashscope|myqcloud|google/i, route => route.abort());
   let translations = 0;
+  let recallRequests = 0;
   let tts = 0;
   let transcriptions = 0;
+  let switches = 0;
   await page.route('**/api/**', async route => {
     const url = route.request().url();
     let data = {};
@@ -26,8 +28,7 @@ async function setup(page, fallback = false) {
     }
     if (url.includes('/translate')) {
       translations++;
-      expect(route.request().postDataJSON().target_lang).toBe('ja');
-      return route.fulfill({ status: translations === 1 ? 500 : 200, json: translations === 1 ? { detail: 'Translation failed' } : { translation: target } });
+      return route.abort();
     }
     if (url.includes('/tts')) {
       tts++;
@@ -36,15 +37,24 @@ async function setup(page, fallback = false) {
     }
     if (url.includes('/profile')) data = url.includes('/v1/') ? user : { user };
     else if (url.includes('/goals/active')) data = { goal: { id: 1, target_language: 'jp', scenarios: [{ title: 'Synthetic', tasks: ['Hello.'] }] } };
-    else if (url.includes('/daily-state')) data = { completed: false, switch_count: 0 };
+    else if (url.includes('/daily-state')) data = { completed, switch_count: 0 };
+    else if (url.includes('/recall/switch')) {
+      switches++;
+      data = { switch_count: 1 };
+    }
     else if (url.includes('/daily-recall')) {
-      if (fallback) return route.fulfill({ status: 503, json: { detail: 'unavailable' } });
-      data = { topic: 'Synthetic Japanese', sentences: ['」', target + '次の文です。'] };
+      if (++recallRequests === 1 && fallback) return route.fulfill({ status: 503, json: { detail: 'unavailable' } });
+      const isNewSet = new URL(url).searchParams.get('variant') === '1';
+      data = {
+        target_language: 'Japanese',
+        topic: 'Synthetic Japanese',
+        sentences: [isNewSet ? `《${target}》` : `【—《<${target}>》】 次の文です。`],
+      };
     }
     return route.fulfill({ json: { success: true, data } });
   });
   await page.goto('/recall');
-  return { translations: () => translations, tts: () => tts, transcriptions: () => transcriptions };
+  return { translations: () => translations, tts: () => tts, transcriptions: () => transcriptions, switches: () => switches };
 }
 
 test('Japanese recording submits only on stop then enables memory step @critical', async ({ page }) => {
@@ -87,16 +97,33 @@ test('Android pauses do not submit or end recording @critical', async ({ page })
   expect(counts.transcriptions()).toBe(2);
 });
 
-test('translation failure is uncached and retryable; TTS 503 remains retryable @critical', async ({ page }) => {
-  const counts = await setup(page, true);
-  await expect(page.getByRole('alert')).toContainText('翻译');
-  expect(await page.evaluate(() => Object.keys(localStorage).filter(k => k.startsWith('recall_translated')))).toHaveLength(0);
+test('material generation and TTS failures can be retried @critical', async ({ page }) => {
+  const counts = await setup(page, { fallback: true });
+  await expect(page.getByRole('alert')).toContainText('台词加载失败');
   await page.getByRole('button', { name: '重试加载台词' }).click();
   await expect(page.getByText(target, { exact: true })).toBeVisible();
-  expect(counts.translations()).toBe(2);
-  expect(await page.evaluate(() => Object.keys(localStorage).filter(k => k.startsWith('recall_translated_v3')))).toHaveLength(1);
+  expect(counts.translations()).toBe(0);
   await page.getByTitle('试听').click();
   await page.getByRole('button', { name: '语音合成或播放失败，请重试' }).click();
   await expect.poll(() => counts.tts()).toBe(2);
   await expect(page.getByRole('button', { name: '语音合成或播放失败，请重试' })).toBeVisible();
+});
+
+test('a completed Recall can switch and finish another practice round @critical', async ({ page }) => {
+  const counts = await setup(page, { completed: true });
+  await expect(page.getByText('今日复述已完成！')).toBeVisible();
+  await page.getByRole('button', { name: /切换下一组句子练习/ }).click();
+  await expect(page.getByText(target, { exact: true })).toBeVisible();
+
+  for (const step of ['跟读', '背诵']) {
+    await page.getByRole('button', { name: `点击说话（${step}）` }).click();
+    await expect.poll(() => page.evaluate(() => window.recallRecorders.at(-1)?.state)).toBe('recording');
+    await page.getByRole('button', { name: /点击结束/ }).click();
+    await expect(page.getByText('识别 100%')).toHaveCount(step === '跟读' ? 1 : 2);
+  }
+
+  await page.getByRole('button', { name: '完成', exact: true }).click();
+  await expect(page.getByText('今日复述已完成！')).toBeVisible();
+  expect(counts.switches()).toBe(1);
+  expect(counts.transcriptions()).toBe(2);
 });

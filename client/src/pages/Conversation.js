@@ -2548,6 +2548,15 @@ function Conversation() {
            setLanguageGateWarning({ message: msg, target: payload.target_language || '' });
            break;
         }
+        case 'daily_qa_ready':
+           setDailyQAQuestion(data.payload?.question_text || null);
+           setDailyQAReferenceAnswer(data.payload?.reference_answer || '');
+           setDailyQAError(!data.payload?.question_text);
+           break;
+        case 'daily_qa_unavailable':
+           isManualDisconnectRef.current = true;
+           setDailyQAError(true);
+           break;
         case 'daily_qa_completed':
            console.log('✅ Daily QA Completed', data.payload?.is_bonus ? '(bonus)' : '');
            setDailyQAIsBonus(!!data.payload?.is_bonus);
@@ -2985,23 +2994,6 @@ function Conversation() {
       const scenario = searchParams.get('scenario') || location.state?.scenario;
       const topic = searchParams.get('topic');
       let activeGoalId = location.state?.goalId || null;
-
-      // Load daily QA question if in daily_qa mode
-      if (isDailyQAMode) {
-        try {
-          const qaRes = await aiAPI.getDailyQuestion({ signal: abortController.signal });
-          if (qaRes && qaRes.question_text) {
-            setDailyQAQuestion(qaRes.question_text);
-            setDailyQAReferenceAnswer(qaRes.reference_answer || '');
-            setDailyQAError(false);
-          } else {
-            setDailyQAError(true);
-          }
-        } catch (err) {
-          console.error('Failed to load daily QA question:', err);
-          setDailyQAError(true);
-        }
-      }
 
       // Always refresh tasks from backend to ensure consistency
       if (scenario) {
@@ -3711,15 +3703,19 @@ function Conversation() {
       {/* Daily QA Mode: Fixed question card at top */}
       {isDailyQAMode && (
         <div className="px-4 py-3 bg-indigo-50 border-b border-indigo-100 shrink-0">
-          {dailyQAError ? (
+          {dailyQAError || (!dailyQAQuestion && webSocketError) ? (
             <div className="flex items-center justify-between">
               <div className="flex-1">
-                <p className="text-sm text-gray-700">今日问题加载中...请稍候</p>
+                <p role="alert" className="text-sm text-gray-700">{t('qa_ui.daily_qa_error')}</p>
               </div>
               <button
-                onClick={() => navigate('/discovery')}
+                onClick={() => {
+                  if (!sessionId) return;
+                  setDailyQAError(false);
+                  handleManualRetry();
+                }}
                 className="text-xs text-indigo-600 hover:text-indigo-700 font-medium">
-                {t('qa_ui.conversation_back')}
+                {t('qa_ui.retry')}
               </button>
             </div>
           ) : dailyQAQuestion ? (
@@ -3745,7 +3741,7 @@ function Conversation() {
                 )}
               </div>
             </div>
-          ) : null}
+          ) : <p role="status" className="text-sm text-gray-700">{t('qa_ui.loading')}</p>}
         </div>
       )}
 

@@ -122,19 +122,15 @@ test('missing final event exits recognizing with retry and no score', async () =
   expect(screen.getByRole('button', { name: /点击说话（跟读）/ })).toBeEnabled();
 });
 
-test('translation failure and empty success stay uncached; retry requests normalized language', async () => {
-  aiAPI.getDailyRecall.mockRejectedValue(new Error('unavailable'));
-  aiAPI.translate.mockRejectedValueOnce(new Error('500')).mockResolvedValueOnce({ translation: '' }).mockResolvedValueOnce({ translation: target });
+test('generation failure retries the same variant without translating task instructions', async () => {
+  aiAPI.getDailyRecall.mockRejectedValueOnce(new Error('unavailable'))
+    .mockResolvedValueOnce({ target_language: 'Japanese', sentences: [target] });
   render(<Recall />);
   await screen.findByRole('alert');
-  expect(localStorage.setItem.mock.calls.filter(([k]) => k.startsWith('recall_translated'))).toHaveLength(0);
-  fireEvent.click(screen.getByRole('button', { name: '重试加载台词' }));
-  await screen.findByRole('alert');
-  expect(localStorage.setItem.mock.calls.filter(([k]) => k.startsWith('recall_translated'))).toHaveLength(0);
   fireEvent.click(screen.getByRole('button', { name: '重试加载台词' }));
   await screen.findByText(target);
-  expect(aiAPI.translate).toHaveBeenLastCalledWith('Hello.', 'ja', expect.objectContaining({ signal: expect.anything() }));
-  expect(localStorage.setItem).toHaveBeenCalledWith(expect.stringMatching(/^recall_translated_v3/), JSON.stringify([target]));
+  expect(aiAPI.getDailyRecall.mock.calls.map(([variant]) => variant)).toEqual([0, 0]);
+  expect(aiAPI.translate).not.toHaveBeenCalled();
 });
 
 test('TTS failure is retryable; recording stops playing audio and disables preview', async () => {
@@ -151,60 +147,21 @@ test('TTS failure is retryable; recording stops playing audio and disables previ
   expect(screen.getByTitle('试听')).toBeDisabled();
 });
 
-test('goal and state start together, material starts with the confirmed variant while the goal is pending', async () => {
-  let resolveGoal, resolveState;
-  userAPI.getActiveGoal.mockReturnValueOnce(new Promise(resolve => { resolveGoal = resolve; }));
+test('confirmed variant loads generated Japanese material without a goal round trip', async () => {
+  let resolveState;
   userAPI.getRecallDailyState.mockReturnValueOnce(new Promise(resolve => { resolveState = resolve; }));
+  aiAPI.getDailyRecall.mockResolvedValueOnce({ target_language: 'Japanese', sentences: [`【—《<${target}>》】`] });
   render(<Recall />);
-  expect(userAPI.getActiveGoal).toHaveBeenCalledTimes(1);
   expect(aiAPI.getDailyRecall).not.toHaveBeenCalled();
   await act(async () => resolveState({ completed: false, switch_count: 2 }));
   expect(aiAPI.getDailyRecall).toHaveBeenCalledWith(2, expect.any(Object));
-  await act(async () => resolveGoal({ goal: { target_language: 'Japanese', scenarios: [] } }));
   expect(screen.getByText(target)).toBeVisible();
-});
-
-test('generated Japanese material is playable with the active-goal request still pending', async () => {
-  userAPI.getActiveGoal.mockReturnValueOnce(new Promise(() => {}));
-  aiAPI.getDailyRecall.mockResolvedValueOnce({ target_language: 'Japanese', sentences: [target] });
-  render(<Recall />);
-  await screen.findByText(target);
-  expect(screen.getByTitle('试听')).toBeEnabled();
-  start();
-  expect(engines[0].language).toBe('ja');
-  expect(userAPI.getActiveGoal.mock.calls[0][0].signal.aborted).toBe(true);
-});
-
-test('invalid cached translation is replaced; first quoted line is usable while later lines are pending', async () => {
-  const quoted = '「承知しました。」';
-  let next;
-  userAPI.getActiveGoal.mockResolvedValueOnce({ goal: { id: 7, target_language: 'ja', scenarios: [
-    { title: 'Test', tasks: ['One.', 'Two.', 'Three.'] },
-  ] } });
-  userAPI.getRecallDailyState.mockResolvedValueOnce({ completed: false, switch_count: 1 });
-  aiAPI.getDailyRecall.mockResolvedValueOnce({ sentences: ['」', '…'] });
-  localStorage.getItem.mockImplementation(key => key.startsWith('recall_translated_') ? '["One.","」","Three."]' : null);
-  aiAPI.translate.mockResolvedValueOnce({ translation: quoted })
-    .mockImplementationOnce(() => new Promise(resolve => { next = resolve; }))
-    .mockResolvedValueOnce({ translation: 'ご確認ください。' });
-  render(<Recall />);
-  await screen.findByText(quoted);
-  expect(aiAPI.translate.mock.calls.map(([text]) => text)).toEqual(['Two.', 'Three.']);
   fireEvent.click(screen.getByTitle('试听'));
-  expect(aiAPI.tts).toHaveBeenCalledWith(quoted, 'Serena', expect.any(Object));
+  expect(aiAPI.tts).toHaveBeenCalledWith(target, 'Serena', expect.any(Object));
   await act(async () => {});
   start();
-  send(quoted);
-  start();
-  send(quoted);
-  expect(screen.getAllByText('识别 100%')).toHaveLength(2);
-  expect(screen.getByRole('button', { name: '加载下一句…' })).toBeDisabled();
-  expect(userAPI.markRecallComplete).not.toHaveBeenCalled();
-  await act(async () => next({ translation: '次に進みます。' }));
-  fireEvent.click(screen.getByRole('button', { name: '下一句 →' }));
-  expect(screen.getByText('次に進みます。')).toBeVisible();
-  expect(aiAPI.translate.mock.calls.map(([text]) => text)).toEqual(['Two.', 'Three.', 'One.']);
-  localStorage.getItem.mockReset();
+  expect(engines[0].language).toBe('ja');
+  expect(userAPI.getActiveGoal).not.toHaveBeenCalled();
 });
 
 test('rapid switch is charged once and leaving before confirmation discards the result', async () => {
@@ -222,53 +179,29 @@ test('rapid switch is charged once and leaving before confirmation discards the 
   expect(aiAPI.getDailyRecall).not.toHaveBeenCalled();
 });
 
-test('retrying a trailing translation keeps the active row, passed steps and material', async () => {
-  let failLast;
-  userAPI.getActiveGoal.mockResolvedValueOnce({ goal: { target_language: 'Japanese', scenarios: [
-    { title: 'Meeting', tasks: ['First.', 'Second.', 'Third.'] },
-  ] } });
-  aiAPI.getDailyRecall.mockResolvedValueOnce({ sentences: [] });
-  aiAPI.translate.mockResolvedValueOnce({ translation: 'まず確認します。' })
-    .mockResolvedValueOnce({ translation: '次に進みます。' })
-    .mockImplementationOnce(() => new Promise((_, reject) => { failLast = reject; }))
-    .mockResolvedValueOnce({ translation: '完了しました。' });
-  render(<Recall />);
-  await screen.findByText('まず確認します。');
-  start();
-  send('まず確認します。');
-  start();
-  send('まず確認します。');
-  fireEvent.click(screen.getByRole('button', { name: '下一句 →' }));
-  start();
-  send('次に進みます。');
-  await act(async () => failLast(new Error('offline')));
-  fireEvent.click(screen.getByRole('button', { name: '重试加载台词' }));
-  await screen.findByText('2 / 3');
-  expect(screen.getByText('识别 100%')).toBeVisible();
-  expect(screen.getByRole('button', { name: /点击说话（背诵）/ })).toBeEnabled();
-  expect(aiAPI.getDailyRecall).toHaveBeenCalledTimes(1);
-  expect(aiAPI.translate.mock.calls.map(([text]) => text)).toEqual(['First.', 'Second.', 'Third.', 'Third.']);
+test('pending material reaches the deadline and the late result is discarded', async () => {
+  jest.useFakeTimers();
+  try {
+    let finish;
+    aiAPI.getDailyRecall.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    render(<Recall />);
+    await act(async () => {});
+    const signal = aiAPI.getDailyRecall.mock.calls[0][1].signal;
+    act(() => jest.advanceTimersByTime(18000));
+    expect(screen.getByRole('alert')).toHaveTextContent('台词加载超时');
+    expect(signal.aborted).toBe(true);
+    await act(async () => finish({ target_language: 'Japanese', sentences: [target] }));
+    expect(screen.queryByText(target)).not.toBeInTheDocument();
+  } finally {
+    jest.useRealTimers();
+  }
 });
 
-test('leaving during fallback translation aborts and never publishes or caches a late reply', async () => {
-  let finish;
-  aiAPI.getDailyRecall.mockResolvedValueOnce({ sentences: [] });
-  aiAPI.translate.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
-  const view = render(<Recall />);
-  await act(async () => {});
-  const signal = aiAPI.translate.mock.calls[0][2].signal;
-  view.unmount();
-  expect(signal.aborted).toBe(true);
-  await act(async () => finish({ translation: target }));
-  expect(localStorage.setItem.mock.calls.filter(([key]) => key.startsWith('recall_translated_'))).toEqual([]);
-});
-
-test('completed practice renders while the prefetched goal is pending and cancels that request', async () => {
-  userAPI.getActiveGoal.mockReturnValueOnce(new Promise(() => {}));
+test('completed practice renders without requesting material or goal', async () => {
   userAPI.getRecallDailyState.mockResolvedValueOnce({ completed: true, switch_count: 2 });
   render(<Recall />);
   await screen.findByText('今日复述已完成！');
-  expect(userAPI.getActiveGoal.mock.calls[0][0].signal.aborted).toBe(true);
+  expect(userAPI.getActiveGoal).not.toHaveBeenCalled();
   expect(aiAPI.getDailyRecall).not.toHaveBeenCalled();
 });
 
@@ -284,6 +217,27 @@ test('retry after a completed-set switch failure opens new material without char
   expect(screen.getByRole('button', { name: /点击说话（跟读）/ })).toBeVisible();
   expect(userAPI.incrementRecallSwitch).toHaveBeenCalledTimes(1);
   expect(aiAPI.getDailyRecall).toHaveBeenLastCalledWith(1, expect.any(Object));
+});
+
+test('a completed-set switch accepts fresh material after the old eight-second deadline', async () => {
+  jest.useFakeTimers();
+  try {
+    let resolveMaterial;
+    userAPI.getRecallDailyState.mockResolvedValue({ completed: true, switch_count: 0 });
+    userAPI.incrementRecallSwitch.mockResolvedValue({ switch_count: 1 });
+    aiAPI.getDailyRecall.mockReturnValueOnce(new Promise(resolve => { resolveMaterial = resolve; }));
+    render(<Recall />);
+    await act(async () => {});
+    fireEvent.click(screen.getByRole('button', { name: /切换下一组/ }));
+    await act(async () => {});
+    act(() => jest.advanceTimersByTime(10000));
+    expect(screen.getByRole('button', { name: '正在生成新句子…' })).toBeDisabled();
+    await act(async () => resolveMaterial({ target_language: 'Japanese', sentences: [target] }));
+    expect(screen.getByText(target)).toBeVisible();
+    expect(userAPI.incrementRecallSwitch).toHaveBeenCalledTimes(1);
+  } finally {
+    jest.useRealTimers();
+  }
 });
 
 test.each(['server', 'offline'])('initial %s completion does not request material or lose completion on model failure', async source => {
