@@ -2126,6 +2126,15 @@ def _parse_daily_qa_pool_text(text: str) -> list:
     return out
 
 
+def _daily_material_model_options(variable):
+    model = os.getenv(variable, QWEN_TEXT_MODEL)
+    if model == "qwen3.8-flash" or model.startswith("qwen3.8-flash-"):
+        # Qwen3.8 Flash defaults to thinking. Short synchronous exercises must
+        # return within their read timeout, including on the Singapore endpoint.
+        return {"model": model, "enable_thinking": False}
+    return {"model": model}
+
+
 async def _generate_daily_question_pool(target_language: str, native_language: str, count: int = 4,
                                         avoid_questions: list = None,
                                         progress_context: str = "", allow_fallback: bool = False) -> list:
@@ -2184,7 +2193,7 @@ async def _generate_daily_question_pool(target_language: str, native_language: s
                     "Content-Type": "application/json",
                 },
                 json={
-                    "model": os.getenv("DAILY_QA_MODEL", QWEN_TEXT_MODEL),
+                    **_daily_material_model_options("DAILY_QA_MODEL"),
                     "messages": [{"role": "user", "content": prompt}],
                     "max_tokens": 2048,
                 },
@@ -2611,7 +2620,7 @@ async def _generate_daily_recall_material(
                     "Content-Type": "application/json",
                 },
                 json={
-                    "model": os.getenv("DAILY_RECALL_MODEL", QWEN_TEXT_MODEL),
+                    **_daily_material_model_options("DAILY_RECALL_MODEL"),
                     "messages": [{"role": "user", "content": prompt}],
                     "max_tokens": 768,
                     "response_format": {"type": "json_object"},
