@@ -207,6 +207,7 @@ function Discovery() {
   const [dailyQAPassedDB, setDailyQAPassedDB] = useState(false);
   const [showQAPool, setShowQAPool] = useState(false);
   const [qaPool, setQaPool] = useState([]);
+  const [qaPoolVersion, setQaPoolVersion] = useState();
   const [qaPoolLoading, setQaPoolLoading] = useState(false);
   const [unlockToast, setUnlockToast] = useState(null);
   const prevUnlockedCountRef = useRef(null);
@@ -226,7 +227,6 @@ function Discovery() {
 
   const handleOpenQAPool = async () => {
     setShowQAPool(true);
-    if (qaPool.length > 0) return;
     setQaPoolLoading(true);
     setQaPoolError(false);
 
@@ -239,7 +239,10 @@ function Discovery() {
     try {
       const res = await aiAPI.getDailyQuestionPool({ signal: abortController.signal });
       const questions = res?.questions || res?.data?.questions;
-      if (questions) setQaPool(questions);
+      if (!abortController.signal.aborted) {
+        setQaPool(questions || []);
+        setQaPoolVersion(res?.pool_version || res?.data?.pool_version);
+      }
     } catch (err) {
       if (err.name === 'AbortError') {
         return;
@@ -247,14 +250,14 @@ function Discovery() {
       console.error('[DAILY_QA] pool fetch failed', err);
       setQaPoolError(true);
     } finally {
-      setQaPoolLoading(false);
+      if (!abortController.signal.aborted) setQaPoolLoading(false);
     }
   };
 
   const handleSelectQuestion = async (index) => {
     setQaSelectError(false);
     try {
-      const res = await aiAPI.selectDailyQuestion(index);
+      const res = await aiAPI.selectDailyQuestion(index, qaPoolVersion);
       const selected = res?.question_text ? res : res?.data;
       if (selected) {
         setDailyQA({ ...selected, passed: false });
@@ -263,6 +266,10 @@ function Discovery() {
       setShowQAPool(false);
       navigate('/conversation?mode=daily_qa');
     } catch (err) {
+      if (err.status === 409) {
+        await handleOpenQAPool();
+        return;
+      }
       console.error('[DAILY_QA] select failed', err);
       setQaSelectError(true);
     }
@@ -313,6 +320,7 @@ function Discovery() {
   useEffect(() => {
     const abortController = new AbortController();
 
+    let cancelRecallPrewarm;
     const fetchData = async () => {
       if (authLoading) return;
       if (!user) {
@@ -379,6 +387,24 @@ function Discovery() {
           setDailyQAError(true);
           setDailyQALoading(false);
         });
+        const prewarmRecall = async () => {
+          try {
+            const { signal } = abortController;
+            const state = await userAPI.getRecallDailyState({ signal });
+            if (!signal.aborted && !state?.completed && Number.isInteger(state?.switch_count)) {
+              await aiAPI.getDailyRecall(state.switch_count, { signal });
+            }
+          } catch {
+            // The Recall page owns retry and error display.
+          }
+        };
+        if (window.requestIdleCallback) {
+          const idle = window.requestIdleCallback(prewarmRecall);
+          cancelRecallPrewarm = () => window.cancelIdleCallback(idle);
+        } else {
+          const timer = setTimeout(prewarmRecall, 250);
+          cancelRecallPrewarm = () => clearTimeout(timer);
+        }
 
         loadOptional(userAPI.getDailyProgress(), value => {
           const progress = { ...EMPTY_DAILY_PROGRESS, ...(value?.data || value || {}) };
@@ -420,7 +446,10 @@ function Discovery() {
 
     fetchData();
 
-    return () => abortController.abort();
+    return () => {
+      abortController.abort();
+      cancelRecallPrewarm?.();
+    };
   }, [user, authLoading, navigate, location.key, reloadVersion]);
 
   const hasLoadError = dashboardError || dailyProgressError || dailyQAError;

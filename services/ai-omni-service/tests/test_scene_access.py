@@ -84,7 +84,6 @@ def test_bodyless_pro_controls_reach_authority_and_handler(monkeypatch, path, he
     monkeypatch.setattr(main, 'get_user_context', AsyncMock(return_value={'id': USER, 'access': ACCESS}))
     monkeypatch.setattr(main, '_get_redis_client', lambda: Mock(delete=AsyncMock()))
     monkeypatch.setattr(main, 'handle_daily_question', AsyncMock(return_value={'question_text': 'Synthetic question'}))
-    monkeypatch.setattr(main, '_advance_daily_qa_pool', AsyncMock(return_value={'question_text': 'Synthetic question'}))
     response = TestClient(main.app).post(path, headers=headers)
     assert response.status_code == 200
     assert response.json()['data']['question_text'] == 'Synthetic question'
@@ -97,7 +96,6 @@ def test_bodyless_pro_controls_fail_closed(monkeypatch, path, status):
     monkeypatch.setattr(main, 'check_request_access', AsyncMock(side_effect=HTTPException(status, 'denied')))
     provider = AsyncMock()
     monkeypatch.setattr(main, 'handle_daily_question', provider)
-    monkeypatch.setattr(main, '_advance_daily_qa_pool', provider)
     assert TestClient(main.app).post(path).status_code == status
     provider.assert_not_called()
 

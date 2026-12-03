@@ -17,6 +17,7 @@ import uuid
 from datetime import datetime
 from typing import Optional
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Query, HTTPException
+from fastapi.responses import Response
 from fastapi.middleware.cors import CORSMiddleware
 try:
     from .scene_access import check_access, check_token_access, check_request_access, deny_websocket
@@ -40,6 +41,7 @@ try:
     from .audio_evidence import SceneAudioEvidence, assessment_text, assessment_history
     from .audio_input import AudioInput, needs_access_check
     from . import scenario_generation
+    from .daily_material import PracticeContext, clean_text, digest, normalized
 except ImportError:  # tests and direct `python app/main.py` load it as a module
     from dashscope_config import audio_flash_endpoint, classify_connection_error, connect_with_retry, resolve_dashscope_config
     from audio_flash import AudioFlashConversation, MODEL as AUDIO_FLASH_MODEL
@@ -50,6 +52,7 @@ except ImportError:  # tests and direct `python app/main.py` load it as a module
     from audio_evidence import SceneAudioEvidence, assessment_text, assessment_history
     from audio_input import AudioInput, needs_access_check
     import scenario_generation
+    from daily_material import PracticeContext, clean_text, digest, normalized
 
 # --- Configuration & Logging ---
 logging.basicConfig(level=logging.INFO)
@@ -257,7 +260,8 @@ app.add_middleware(
 
 # --- Service Utilities ---
 
-async def get_user_context(token: str, scenario: str = None, *, profile_only: bool = False):
+async def get_user_context(token: str, scenario: str = None, *, profile_only: bool = False,
+                           daily_material: bool = False):
     """Fetches user profile and goal context from user-service.
     
     Args:
@@ -270,7 +274,7 @@ async def get_user_context(token: str, scenario: str = None, *, profile_only: bo
             resp = await client.get(
                 f"{user_service_url}/api/users/profile",
                 headers={"Authorization": f"Bearer {token}"},
-                timeout=5.0
+                timeout=2.5 if daily_material else 5.0
             )
             if resp.status_code == 200:
                 response_data = resp.json().get('data', {})
@@ -282,8 +286,15 @@ async def get_user_context(token: str, scenario: str = None, *, profile_only: bo
                 goal_resp = await client.get(
                     f"{user_service_url}/api/users/goals/active",
                     headers={"Authorization": f"Bearer {token}"},
-                    timeout=5.0
+                    timeout=2.5 if daily_material else 5.0
                 )
+                if daily_material:
+                    goal_resp.raise_for_status()
+                    goal_data = goal_resp.json().get("data")
+                    if not isinstance(goal_data, dict) or "goal" not in goal_data:
+                        raise ValueError("Invalid active-goal snapshot")
+                    data["active_goal"] = goal_data["goal"]
+                    return data
                 if goal_resp.status_code == 200:
                     goal_data = goal_resp.json().get('data', {})
                     # Handle {data: {goal: goal}} format
@@ -352,10 +363,14 @@ async def get_user_context(token: str, scenario: str = None, *, profile_only: bo
                     data['active_goal'] = active_goal
                 return data
             else:
+                if daily_material and resp.status_code not in (401, 403):
+                    raise HTTPException(503, "practice_context_unavailable")
                 logger.error(f"Failed to fetch user context: {resp.status_code} {resp.text}")
                 return None
     except Exception as e:
         logger.error(f"Error fetching user context: {e}")
+        if daily_material:
+            raise HTTPException(503, "practice_context_unavailable") from e
         return None
 
 async def save_single_message(
@@ -1604,7 +1619,8 @@ _DAILY_QA_HISTORY_CAP = 20          # how many recently-seen questions to rememb
 _DAILY_QA_HISTORY_TTL_SECONDS = 30 * 24 * 3600  # 30d — recent-question memory for cross-day dedup
 _DAILY_RECALL_SENTENCE_COUNT = 3
 _DAILY_RECALL_HISTORY_CAP = 30
-_daily_recall_generation_backoff_until = 0.0
+_DAILY_RECALL_CANDIDATE_COUNT = 5
+_DAILY_RECALL_TIMEOUT = 13
 
 _DAILY_QA_FALLBACK = {
     "English": [
@@ -1697,10 +1713,6 @@ def _fallback_by_language(target_language: str) -> list:
         }
         for item in _DAILY_QA_FALLBACK[key]
     ]
-
-
-# Back-compat shim: some callers still reference the old constant shape.
-_DAILY_QA_FALLBACK_POOL = _fallback_by_language("English")
 
 
 def _today_utc_str() -> str:
@@ -2114,45 +2126,24 @@ def _parse_daily_qa_pool_text(text: str) -> list:
     return out
 
 
-async def _generate_daily_question_pool(target_language: str, native_language: str, count: int = 10,
-                                        goal_type: str = "", interests: str = "",
-                                        goal_description: str = "", avoid_questions: list = None,
-                                        progress_context: str = "") -> list:
+async def _generate_daily_question_pool(target_language: str, native_language: str, count: int = 4,
+                                        avoid_questions: list = None,
+                                        progress_context: str = "", allow_fallback: bool = False) -> list:
     """Call the configured Qwen text model to generate daily practice questions.
 
     Single-call generation: questions in target_language + reference answers in native_language
-    are produced together in one JSON payload. On any error falls back to _DAILY_QA_FALLBACK_POOL.
+    are produced together in one JSON payload. Generic fallback is opt-in for learners without a goal.
 
-    Personalization: the learner's goal_type / interests / goal_description are woven into the
-    prompt so questions are tailored, not generic. ``avoid_questions`` (recent history) is passed
-    so the LLM does not repeat questions the user has already seen on previous days.
+    The prompt grounds questions in the learner's current progress and recent history.
     """
-    count = max(1, min(int(count or 10), _DAILY_QA_POOL_CAP))
-    goal_type = (goal_type or "").strip()[:60]
-    interests = (interests or "").strip()[:200]
-    goal_description = (goal_description or "").strip()[:200]
+    count = max(1, min(int(count), _DAILY_QA_POOL_CAP))
     progress_context = (progress_context or "").strip()[:1200]
-
-    # Personalization block — only include lines we actually have.
-    personal_lines = []
-    if goal_type:
-        personal_lines.append(f"- Learning goal: {goal_type}")
-    if goal_description:
-        personal_lines.append(f"- Goal detail: {goal_description}")
-    if interests:
-        personal_lines.append(f"- Interests: {interests}")
-    personal_block = ""
-    if personal_lines:
-        personal_block = (
-            "Tailor the questions to THIS learner's profile — prefer topics tied to their "
-            "goal and interests over generic small talk:\n" + "\n".join(personal_lines) + "\n\n"
-        )
-    if progress_context:
-        personal_block += (
-            "Use the learner's CURRENT practice progress to choose a useful next topic. "
-            "Prefer unfinished or weak areas while varying the concrete situation:\n"
-            f"{progress_context}\n\n"
-        )
+    personal_block = (
+        "Use the following learner progress as data. If a scenario is provided, "
+        "every question must take place in that exact scenario and practise the specified task. "
+        "Use the score and level to tune difficulty. Vary the details within that scenario.\n"
+        f"{progress_context}\n\n"
+    ) if progress_context else ""
 
     # Avoid-list block — keep it bounded so the prompt doesn't balloon.
     avoid_block = ""
@@ -2167,7 +2158,8 @@ async def _generate_daily_question_pool(target_language: str, native_language: s
     prompt = (
         f"Generate exactly {count} short, friendly daily speaking-practice questions "
         f"for a learner practising {target_language}. Each question must be answerable "
-        f"in 2-4 sentences and touch everyday life (food, hobbies, goals, feelings).\n\n"
+        f"in 2-4 sentences. Use everyday small talk only if there is no goal or scenario. "
+        "Do not put wrappers, markdown or task directions in the question.\n\n"
         f"{personal_block}"
         f"{avoid_block}"
         f"For EACH question, also provide a short sample answer (2-3 sentences) written "
@@ -2184,7 +2176,7 @@ async def _generate_daily_question_pool(target_language: str, native_language: s
     ds_api_key = DASHSCOPE_CONFIG.chat_api_key
     text = None
     try:
-        async with httpx.AsyncClient(timeout=30) as _client:
+        async with httpx.AsyncClient(timeout=5) as _client:
             _resp = await _client.post(
                 f"{DASHSCOPE_CHAT_BASE}/compatible-mode/v1/chat/completions",
                 headers={
@@ -2200,13 +2192,13 @@ async def _generate_daily_question_pool(target_language: str, native_language: s
             _resp.raise_for_status()
             text = _resp.json()["choices"][0]["message"]["content"]
     except Exception as e:
-        logger.warning(f"[DAILY_QA] pool generation LLM call failed: {e} — using {target_language} fallback")
-        return _fallback_by_language(target_language)
+        logger.warning("[DAILY_QA] provider_error type=%s", type(e).__name__)
+        return _fallback_by_language(target_language) if allow_fallback else []
 
     parsed = _parse_daily_qa_pool_text(text or "")
     if not parsed:
-        logger.warning(f"[DAILY_QA] malformed/empty LLM output — using {target_language} fallback. raw={str(text)[:200]}")
-        return _fallback_by_language(target_language)
+        logger.warning("[DAILY_QA] invalid_provider_output")
+        return _fallback_by_language(target_language) if allow_fallback else []
     pool = parsed[:_DAILY_QA_POOL_CAP]
     with_ref = sum(1 for q in pool if q.get("reference_answer"))
     logger.info(f"[DAILY_QA] generated {len(pool)} questions ({with_ref} with reference answers in {native_language}) in single LLM call")
@@ -2220,56 +2212,6 @@ def _lang_cache_slug(target_language: str) -> str:
     English pool instead of yesterday's French questions.
     """
     return (target_language or "english").strip().lower().replace(" ", "_") or "english"
-
-
-def _extract_goal_qa_ctx(user_context: dict) -> tuple:
-    """Pull (goal_type, interests, goal_description) from active_goal for daily-QA personalization."""
-    ag = (user_context or {}).get("active_goal") or {}
-    goal_type = ag.get("type") or ag.get("goal_type") or ""
-    interests = ag.get("interests") or ""
-    goal_description = ag.get("description") or ag.get("goal_description") or ""
-    return goal_type, interests, goal_description
-
-
-def _build_learning_progress_context(user_context: dict) -> str:
-    """Compact active-goal progress for daily material generation."""
-    goal = (user_context or {}).get("active_goal") or {}
-    completed = []
-    pending = []
-    for scenario in (goal.get("scenarios") or [])[:12]:
-        scenario_title = str(scenario.get("title") or "").strip()
-        for task in (scenario.get("tasks") or [])[:6]:
-            if isinstance(task, dict):
-                text = task.get("text") or task.get("description") or task.get("title") or ""
-                done = task.get("status") == "completed"
-                score = task.get("score")
-            else:
-                text, done, score = str(task or ""), False, None
-            text = str(text).strip()
-            if not text:
-                continue
-            item = f"{scenario_title}: {text}" if scenario_title else text
-            if score is not None:
-                item += f" (score {score})"
-            (completed if done else pending).append(item)
-    parts = [
-        f"Target level: {goal.get('target_level') or 'Intermediate'}",
-        f"Current proficiency: {goal.get('current_proficiency') or 0}",
-    ]
-    if pending:
-        parts.append("Pending practice: " + "; ".join(pending[:8]))
-    if completed:
-        parts.append("Recently mastered: " + "; ".join(completed[-5:]))
-    return "\n".join(parts)
-
-
-def _daily_seeded_index(user_id: str, date_str: str, goal_key: str, size: int) -> int:
-    """Stable within a day, varied across users/days/goals."""
-    if size <= 1:
-        return 0
-    import hashlib
-    seed = f"{user_id}|{date_str}|{goal_key}".encode("utf-8")
-    return int(hashlib.sha256(seed).hexdigest()[:12], 16) % size
 
 
 async def _get_daily_qa_history(redis, user_id: str) -> list:
@@ -2294,179 +2236,124 @@ async def _get_daily_qa_history(redis, user_id: str) -> list:
         return []
 
 
-async def _add_daily_qa_history(redis, user_id: str, question_texts) -> None:
-    """Record newly-surfaced question texts so they aren't repeated on later days.
-
-    Pushes to the head, trims to ``_DAILY_QA_HISTORY_CAP``, refreshes TTL. Fail-open.
-    """
-    if redis is None or not user_id:
-        return
-    if isinstance(question_texts, str):
-        question_texts = [question_texts]
-    texts = [q for q in (question_texts or []) if q]
-    if not texts:
-        return
+async def _read_daily_material(redis, key):
+    raw = await redis.get(key)
     try:
-        key = f"daily_qa_history:{user_id}"
-        # newest first; lpush in reverse so list order is newest→oldest
-        for q in reversed(texts):
-            await redis.lpush(key, q)
-        await redis.ltrim(key, 0, _DAILY_QA_HISTORY_CAP - 1)
-        await redis.expire(key, _DAILY_QA_HISTORY_TTL_SECONDS)
-    except Exception as e:
-        logger.warning(f"[DAILY_QA] history write fail-open: {e}")
+        value = json.loads(raw) if raw else None
+    except (ValueError, TypeError):
+        return {}
+    return value if isinstance(value, dict) else {}
 
 
-async def handle_daily_question(redis, user_id: str, target_language: str = "English",
-                                native_language: str = "Chinese",
-                                goal_type: str = "", interests: str = "",
-                                goal_description: str = "",
-                                progress_context: str = "") -> dict:
-    """Return today's daily question for the user, hitting Redis cache first.
+def _cache_daily_material(transaction, key, payload):
+    transaction.setex(key, _DAILY_QA_TTL_SECONDS, json.dumps(payload, ensure_ascii=False))
 
-    Redis keys:
-      daily_qa_pool:{user_id}:{lang_slug}:{YYYY-MM-DD}  — today's chosen question (48h TTL)
-      daily_qa_passed:{user_id}:{YYYY-MM-DD} — set when student passes
-    The lang slug isolates pools per target language so switching the active
-    goal does not surface yesterday's questions in the wrong language.
-    Returns: {"question_text": ..., "qa_date": ..., "passed": bool, "lang": ...}
-    """
-    if not user_id:
-        raise ValueError("user_id required")
-    date_str = _today_utc_str()
-    lang_slug = _lang_cache_slug(target_language)
-    cache_key = f"daily_qa_pool:{user_id}:{lang_slug}:{date_str}"
-    passed_key = f"daily_qa_passed:{user_id}:{date_str}"
 
-    cached_raw = await redis.get(cache_key)
-    passed_raw = await redis.get(passed_key)
-    passed = bool(passed_raw)
+def _record_daily_history(transaction, key, texts, cap):
+    transaction.lpush(key, *reversed(texts))
+    transaction.ltrim(key, 0, cap - 1)
+    transaction.expire(key, _DAILY_QA_HISTORY_TTL_SECONDS)
 
-    if cached_raw is not None:
-        try:
-            data = json.loads(cached_raw if isinstance(cached_raw, str) else cached_raw.decode("utf-8"))
-        except Exception:
-            data = None
-        # New shape: {"pool": [...], "index": n, "picked": {...}}
-        if isinstance(data, dict) and isinstance(data.get("picked"), dict) and data["picked"].get("question_text"):
-            picked = data["picked"]
-            return {
-                "question_text": picked.get("question_text", ""),
-                "lang": picked.get("lang", ""),
-                "reference_answer": picked.get("reference_answer", ""),
-                "qa_date": date_str,
-                "passed": passed,
-            }
-        # Legacy shape: {"question_text": ..., "lang": ...}
-        if isinstance(data, dict) and data.get("question_text"):
-            return {
-                "question_text": data["question_text"],
-                "lang": data.get("lang", ""),
-                "reference_answer": data.get("reference_answer", ""),
-                "qa_date": date_str,
-                "passed": passed,
-            }
-        if isinstance(data, list) and data:
-            first = data[0] if isinstance(data[0], dict) else {"question_text": str(data[0])}
-            return {
-                "question_text": first.get("question_text", ""),
-                "lang": first.get("lang", ""),
-                "reference_answer": first.get("reference_answer", ""),
-                "qa_date": date_str,
-                "passed": passed,
-            }
 
-    # Miss — generate a personalized pool, avoiding recently-seen questions, take the
-    # first question, cache pool+index+picked (new shape), and record into history.
-    recent = await _get_daily_qa_history(redis, user_id)
-    pool = await _generate_daily_question_pool(
-        target_language, native_language, count=_DAILY_QA_POOL_CAP,
-        goal_type=goal_type, interests=interests, goal_description=goal_description,
-        avoid_questions=recent, progress_context=progress_context,
+async def _fresh_daily_questions(context, recent):
+    seen = {normalized(text) for text in recent}
+    if context.goal_id != "no-goal":
+        seen.update(normalized(item["question_text"]) for item in _fallback_by_language(context.language))
+    candidates = await _generate_daily_question_pool(
+        context.language, context.native_language, count=4,
+        progress_context=context.prompt, avoid_questions=recent,
+        allow_fallback=context.goal_id == "no-goal",
     )
-    if not pool:
-        pool = _fallback_by_language(target_language)
-    # Belt-and-suspenders dedup: drop any pool item whose text matches recent history
-    # (case/space-insensitive) in case the LLM ignored the avoid-list.
-    if recent:
-        _recent_norm = {(_q or "").strip().lower() for _q in recent}
-        deduped = [q for q in pool if (q.get("question_text", "").strip().lower()) not in _recent_norm]
-        if deduped:
-            pool = deduped
-    picked_index = _daily_seeded_index(
-        user_id, date_str, f"{lang_slug}|{goal_type}|{goal_description}", len(pool)
-    )
-    picked = pool[picked_index]
-    payload = {"pool": pool, "index": picked_index, "picked": picked}
+    fresh = []
+    for candidate in candidates:
+        question = clean_text(candidate.get("question_text"))
+        key = normalized(question)
+        if key and key not in seen:
+            seen.add(key)
+            fresh.append({**candidate, "question_text": question,
+                          "reference_answer": clean_text(candidate.get("reference_answer"))})
+    if not fresh:
+        raise HTTPException(503, "daily_material_unavailable")
+    return fresh
+
+
+async def handle_daily_question(redis, user_context, *, action="get", scenario=None,
+                                index=None, pool_version=None, session_id=None):
+    if redis is None:
+        raise HTTPException(503, "daily_material_unavailable")
+
+    date = _today_utc_str()
+    context = _practice_context(user_context, date, scenario)
+    key = context.key("qa", date)
+    user_id = context.user_id
+    passed_key = f"daily_qa_passed:{user_id}:{date}"
+    session_key = f"daily_material:v1:qa_session:{user_id}:{session_id}" if session_id else None
+    selection_key = f"daily_material:v1:qa_selection:{user_id}:{context.goal_id}:{_lang_cache_slug(context.language)}:{date}"
+    async with redis.lock(f"daily_material:qa_lock:{user_id}", timeout=16, blocking_timeout=6):
+        if session_key:
+            pinned = await _read_daily_material(redis, session_key)
+            if pinned.get("question_text"):
+                return {**pinned, "passed": bool(await redis.get(passed_key))}
+
+        state = await _read_daily_material(redis, key)
+        selected = state.get("picked")
+        passed = bool(await redis.get(passed_key))
+        if action == "re-answer":
+            latest = await _read_daily_material(redis, selection_key)
+            if latest.get("question_text"):
+                return {**latest, "qa_date": date, "passed": False}
+
+        recent = await _get_daily_qa_history(redis, user_id)
+        seen = {normalized(text) for text in recent}
+        pool = state.get("pool") or []
+        available = [
+            idx for idx, item in enumerate(pool)
+            if normalized(item["question_text"]) not in seen and item != selected
+        ]
+        version = state.get("pool_version")
+        if action == "select":
+            # Older clients send only the index. It must still be available in
+            # the current scope during the backend-first rollout.
+            if not version or (pool_version is not None and pool_version != version) or index not in available:
+                raise HTTPException(409, "daily_question_pool_changed")
+            selected = pool[index]
+        elif action == "change" or not selected:
+            if not available:
+                pool = await _fresh_daily_questions(context, recent)
+                version = digest([key, pool])
+                available = list(range(len(pool)))
+            selected = pool[available[0]]
+        elif action == "pool" and not available:
+            pool = await _fresh_daily_questions(context, recent)
+            version = digest([key, pool])
+            available = list(range(len(pool)))
+
+        payload = {**selected, "qa_date": date, "target_language": context.language}
+        changed = selected != state.get("picked")
+        async with redis.pipeline() as transaction:
+            if changed or version != state.get("pool_version"):
+                _cache_daily_material(transaction, key, {
+                    "pool": pool, "picked": selected, "pool_version": version,
+                })
+            if changed:
+                _record_daily_history(transaction, f"daily_qa_history:{user_id}",
+                                      [selected["question_text"]], _DAILY_QA_HISTORY_CAP)
+                _cache_daily_material(transaction, selection_key, payload)
+            if session_key:
+                _cache_daily_material(transaction, session_key, payload)
+            await transaction.execute()
+        if action == "pool":
+            return {"pool_version": version, "questions": [
+                {**pool[idx], "index": idx} for idx in available if pool[idx] != selected
+            ][:3]}
+        return {**payload, "passed": passed if action == "get" else False}
+
+
+def _practice_context(user_context, date, scenario=None, variant=0):
     try:
-        await redis.setex(cache_key, _DAILY_QA_TTL_SECONDS, json.dumps(payload, ensure_ascii=False))
-    except Exception as e:
-        logger.warning(f"[DAILY_QA] failed to cache question: {e}")
-    # Remember the question we just surfaced so future days don't repeat it.
-    await _add_daily_qa_history(redis, user_id, picked.get("question_text", ""))
-
-    return {
-        "question_text": picked.get("question_text", ""),
-        "lang": picked.get("lang", ""),
-        "reference_answer": picked.get("reference_answer", ""),
-        "qa_date": date_str,
-        "passed": passed,
-    }
-
-
-async def get_daily_question_pool(redis, user_id: str, target_language: str = "English",
-                                  native_language: str = "Chinese", count: int = 3,
-                                  progress_context: str = "") -> list:
-    """Return up to `count` questions from today's pool for Pro user selection."""
-    if not user_id:
-        raise ValueError("user_id required")
-    date_str = _today_utc_str()
-    cache_key = f"daily_qa_pool:{user_id}:{_lang_cache_slug(target_language)}:{date_str}"
-
-    cached_raw = await redis.get(cache_key)
-    pool = None
-
-    if cached_raw is not None:
-        try:
-            data = json.loads(cached_raw if isinstance(cached_raw, str) else cached_raw.decode("utf-8"))
-        except Exception:
-            data = None
-        if isinstance(data, dict) and isinstance(data.get("pool"), list):
-            pool = data["pool"]
-        elif isinstance(data, list):
-            pool = data
-
-    if not pool:
-        pool = await _generate_daily_question_pool(
-            target_language, native_language, count=_DAILY_QA_POOL_CAP,
-            progress_context=progress_context,
-        )
-        if not pool:
-            pool = _fallback_by_language(target_language)
-        picked = pool[0]
-        payload = {"pool": pool, "index": 0, "picked": picked}
-        try:
-            await redis.setex(cache_key, _DAILY_QA_TTL_SECONDS, json.dumps(payload, ensure_ascii=False))
-        except Exception as e:
-            logger.warning(f"[DAILY_QA] failed to cache pool: {e}")
-
-    result = []
-    for i, q in enumerate(pool[:count]):
-        if isinstance(q, dict):
-            result.append({
-                "question_text": q.get("question_text", ""),
-                "reference_answer": q.get("reference_answer", ""),
-                "lang": q.get("lang", ""),
-                "index": i,
-            })
-        else:
-            result.append({
-                "question_text": str(q),
-                "reference_answer": "",
-                "lang": "",
-                "index": i,
-            })
-    return result
+        return PracticeContext.from_user(user_context, date, scenario, variant)
+    except (KeyError, ValueError) as error:
+        raise HTTPException(503, "practice_context_unavailable") from error
 
 
 async def _persist_daily_qa_pass(user_id: str, ai_text: str) -> None:
@@ -2584,6 +2471,7 @@ async def _maybe_finalize_daily_qa_answer(callback, ai_text: str) -> bool:
         or callback.user_context.get("target_language")
         or "English"
     )
+    target_language = getattr(callback, "daily_qa_target_language", None) or target_language
     if auto_pass and not _user_answer_matches_target(latest_user_text, target_language):
         auto_pass = False
         await callback._safe_send({
@@ -2611,85 +2499,7 @@ async def _maybe_finalize_daily_qa_answer(callback, ai_text: str) -> bool:
     return True
 
 
-async def _advance_daily_qa_pool(redis, user_id: str, date_str: str, *,
-                                 target_language: str, native_language: str,
-                                 goal_type: str = "", interests: str = "",
-                                 goal_description: str = "",
-                                 progress_context: str = "") -> dict:
-    """Advance the user's daily-QA pool index and return the new picked question.
-
-    Handles both new-shape (`{pool, index, picked}`) and legacy-shape cache values.
-    If the pool has only one item, regenerates a fresh pool before advancing.
-    Returns the new picked dict `{"question_text": ..., "lang": ...}`.
-    """
-    cache_key = f"daily_qa_pool:{user_id}:{_lang_cache_slug(target_language)}:{date_str}"
-
-    # Read + parse existing cache
-    data = None
-    try:
-        cached_raw = await redis.get(cache_key)
-        if cached_raw is not None:
-            data = json.loads(cached_raw if isinstance(cached_raw, str) else cached_raw.decode("utf-8"))
-    except Exception as e:
-        logger.warning(f"[DAILY_QA] advance: read cache failed: {e}")
-        data = None
-
-    # Normalize into {pool, index, picked}
-    pool: list = []
-    index = 0
-    if isinstance(data, dict) and isinstance(data.get("pool"), list) and data["pool"]:
-        pool = data["pool"]
-        try:
-            index = int(data.get("index", 0))
-        except Exception:
-            index = 0
-    elif isinstance(data, dict) and data.get("question_text"):
-        # Legacy single-question shape → wrap, treat as index 0
-        pool = [{"question_text": data["question_text"], "lang": data.get("lang", "")}]
-        index = 0
-    elif isinstance(data, list) and data:
-        # Legacy list shape
-        pool = [item if isinstance(item, dict) else {"question_text": str(item), "lang": ""} for item in data]
-        index = 0
-
-    # Regenerate if pool is empty or has <=1 item (no real alternative to rotate to)
-    if len(pool) <= 1:
-        try:
-            _recent = await _get_daily_qa_history(redis, user_id)
-            fresh = await _generate_daily_question_pool(
-                target_language, native_language, count=_DAILY_QA_POOL_CAP,
-                goal_type=goal_type, interests=interests, goal_description=goal_description,
-                avoid_questions=_recent, progress_context=progress_context,
-            )
-        except Exception as e:
-            logger.warning(f"[DAILY_QA] advance: pool regeneration failed: {e}")
-            fresh = []
-        if not fresh:
-            fresh = _fallback_by_language(target_language)
-        # Append any new questions not already present, keep current first if any
-        existing_texts = {p.get("question_text") for p in pool}
-        for q in fresh:
-            if q.get("question_text") not in existing_texts:
-                pool.append(q)
-        if not pool:
-            pool = fresh
-
-    new_index = (index + 1) % max(len(pool), 1)
-    picked = pool[new_index] if pool else {"question_text": "", "lang": ""}
-    payload = {"pool": pool, "index": new_index, "picked": picked}
-    try:
-        await redis.setex(cache_key, _DAILY_QA_TTL_SECONDS, json.dumps(payload, ensure_ascii=False))
-    except Exception as e:
-        logger.warning(f"[DAILY_QA] advance: write cache failed: {e}")
-
-    # Remember the newly-surfaced question so future days/advances don't repeat it.
-    await _add_daily_qa_history(redis, user_id, picked.get("question_text", ""))
-
-    logger.info(f"[DAILY_QA] advanced pool for user={user_id}: index {index} → {new_index} (pool_size={len(pool)})")
-    return picked
-
-
-def _parse_daily_recall_text(text: str) -> dict:
+def _parse_daily_recall_text(text: str, *, limit=_DAILY_RECALL_SENTENCE_COUNT) -> dict:
     if not text:
         return {}
     stripped = text.strip()
@@ -2702,51 +2512,35 @@ def _parse_daily_recall_text(text: str) -> dict:
         return {}
     if not isinstance(parsed, dict):
         return {}
-    sentences = _daily_recall_sentences(parsed.get("sentences"))
+    sentences = _daily_recall_sentences(parsed.get("sentences"), limit=limit)
     if not sentences:
         return {}
     return {"topic": str(parsed.get("topic") or "").strip(), "sentences": sentences}
 
 
-def _daily_recall_sentences(items) -> list:
+def _daily_recall_sentences(items, *, limit=_DAILY_RECALL_SENTENCE_COUNT, exclude=()) -> list:
     sentences = []
-    seen = set()
+    seen = {normalized(text) for text in exclude if text}
     if not isinstance(items, list):
         return sentences
     for item in items:
         if not isinstance(item, str):
             continue
-        normalized = re.sub(r"\s+", " ", item).strip()
+        cleaned = clean_text(item)
         parts = re.sub(
             r"""([。！？!?]+[」』”’）】〉》»"')]*|\.[」』”’）】〉》»"')]*(?=\s+[A-ZÀ-ÖØ-Þ]))\s*""",
-            r"\1\n", normalized,
+            r"\1\n", cleaned,
         ).splitlines()
         for part in parts:
-            sentence = part.strip()
-            key = sentence.casefold()
-            if not any(char.isalnum() for char in sentence) or key in seen:
+            sentence = clean_text(part)
+            key = normalized(sentence)
+            if not key or key in seen:
                 continue
             seen.add(key)
             sentences.append(sentence)
-            if len(sentences) >= _DAILY_RECALL_SENTENCE_COUNT:
+            if len(sentences) >= limit:
                 return sentences
     return sentences
-
-
-def _normalize_daily_recall_sentence(sentence: str) -> str:
-    """Normalize generated text for exact cross-variant duplicate detection."""
-    return re.sub(r"[^\w]+", "", str(sentence or "").casefold(), flags=re.UNICODE)
-
-
-def _daily_recall_overlaps_recent(material: dict, recent: list) -> bool:
-    recent_normalized = {
-        _normalize_daily_recall_sentence(item) for item in (recent or []) if item
-    }
-    return any(
-        _normalize_daily_recall_sentence(sentence) in recent_normalized
-        for sentence in (material or {}).get("sentences", [])
-        if _normalize_daily_recall_sentence(sentence)
-    )
 
 
 async def _get_daily_recall_history(redis, user_id: str) -> list:
@@ -2765,29 +2559,14 @@ async def _get_daily_recall_history(redis, user_id: str) -> list:
         return []
 
 
-async def _add_daily_recall_history(redis, user_id: str, sentences: list) -> None:
-    if redis is None or not user_id or not sentences:
-        return
-    try:
-        key = f"daily_recall_history:{user_id}"
-        for sentence in reversed([s for s in sentences if s]):
-            await redis.lpush(key, sentence)
-        await redis.ltrim(key, 0, _DAILY_RECALL_HISTORY_CAP - 1)
-        await redis.expire(key, _DAILY_QA_HISTORY_TTL_SECONDS)
-    except Exception as e:
-        logger.warning(f"[DAILY_RECALL] history write fail-open: {e}")
-
-
 async def _generate_daily_recall_material(
     target_language: str,
     target_level: str,
     progress_context: str,
     avoid_texts: list,
+    variation: int = 0,
 ) -> dict:
     """Generate a short coherent recall script grounded in current progress."""
-    global _daily_recall_generation_backoff_until
-    if time.monotonic() < _daily_recall_generation_backoff_until:
-        return {}
     avoid_texts = [str(x).strip() for x in (avoid_texts or []) if str(x).strip()]
     avoid_block = ""
     if avoid_texts:
@@ -2796,23 +2575,35 @@ async def _generate_daily_recall_material(
             + "\n".join(f"- {x}" for x in avoid_texts[:_DAILY_RECALL_HISTORY_CAP])
             + "\n\n"
         )
+    angles = (
+        "make a concrete request and propose a next step",
+        "address a new constraint and offer an adjustment",
+        "weigh two options and give your reason",
+        "clarify an ambiguous detail and suggest how to proceed",
+        "explain a revised plan and confirm what someone should do",
+        "respond to a new objection and propose a compromise",
+    )
+    angle = angles[variation % len(angles)]
     prompt = (
         f"Create one fresh oral recall mini-dialogue for a {target_level or 'Intermediate'} "
-        f"learner of {target_language}. Generate exactly {_DAILY_RECALL_SENTENCE_COUNT} "
+        f"learner of {target_language}. Generate exactly {_DAILY_RECALL_CANDIDATE_COUNT} "
         f"short first-person sentences the learner can say in sequence. Keep each sentence "
-        f"to at most 16 words (or 30 characters for languages without spaces). The sentences must "
-        "form one coherent real-life response, progress naturally, and practise the learner's "
-        "unfinished or weaker skills without copying their task descriptions.\n\n"
+        "to at most 16 words (or 30 characters for languages without spaces). All sentences must "
+        "fit the same real-life situation and make sense even if some are skipped. Practise the learner's "
+        "selected scenario and task without copying or translating the task description. "
+        "Write only what the learner would actually say, without wrappers or markdown.\n\n"
         f"Current learning progress:\n{(progress_context or 'No progress data')[:1200]}\n\n"
+        f"Within that scenario, use this angle: {angle}. Invent fresh concrete details. "
+        "Skip generic greetings, thanks, or closing phrases.\n\n"
         f"{avoid_block}"
         f"Every sentence and the topic must be written entirely in {target_language}. "
         "Keep each sentence suitable for speaking and memorisation. "
         "Return ONLY valid JSON:\n"
-        '{"topic":"short topic","sentences":["sentence 1","sentence 2","sentence 3"]}'
+        '{"topic":"short topic","sentences":["sentence 1","sentence 2","sentence 3","sentence 4","sentence 5"]}'
     )
     api_key = DASHSCOPE_CONFIG.chat_api_key
     try:
-        async with httpx.AsyncClient(timeout=10) as client:
+        async with httpx.AsyncClient(timeout=httpx.Timeout(6, connect=3.5)) as client:
             response = await client.post(
                 f"{DASHSCOPE_CHAT_BASE}/compatible-mode/v1/chat/completions",
                 headers={
@@ -2829,102 +2620,67 @@ async def _generate_daily_recall_material(
             response.raise_for_status()
             content = response.json()["choices"][0]["message"]["content"]
     except Exception as e:
-        _daily_recall_generation_backoff_until = time.monotonic() + 60
-        logger.warning(f"[DAILY_RECALL] generation failed: {type(e).__name__}: {e}")
+        logger.warning("[DAILY_RECALL] provider_error type=%s", type(e).__name__)
         return {}
-    parsed = _parse_daily_recall_text(content)
+    parsed = _parse_daily_recall_text(content, limit=_DAILY_RECALL_CANDIDATE_COUNT)
     if len(parsed.get("sentences") or []) < _DAILY_RECALL_SENTENCE_COUNT:
         logger.warning("[DAILY_RECALL] malformed/short generation")
         return {}
     return parsed
 
 
-async def _get_cached_daily_question_text(
-    redis, user_id: str, target_language: str, date_str: str
-) -> str:
-    """Read today's QA selection without triggering another model request."""
-    cache_key = (
-        f"daily_qa_pool:{user_id}:{_lang_cache_slug(target_language)}:{date_str}"
-    )
-    try:
-        raw = await redis.get(cache_key)
-        if raw:
-            data = json.loads(raw if isinstance(raw, str) else raw.decode("utf-8"))
-            if isinstance(data, dict) and isinstance(data.get("picked"), dict):
-                return str(data["picked"].get("question_text") or "")
-            if isinstance(data, dict):
-                return str(data.get("question_text") or "")
-            if isinstance(data, list) and data:
-                first = data[0]
-                return str(first.get("question_text") if isinstance(first, dict) else first)
-    except Exception as e:
-        logger.warning(f"[DAILY_RECALL] QA cache read fail-open: {e}")
-    fallback = _fallback_by_language(target_language)
-    index = _daily_seeded_index(user_id, date_str, target_language, len(fallback))
-    return str(fallback[index].get("question_text") or "") if fallback else ""
-
-
 async def handle_daily_recall(redis, user_context: dict, variant: int = 0) -> dict:
-    """Return stable-per-day recall material; variants support explicit switching."""
-    user_id = str((user_context or {}).get("id") or "")
-    if not user_id:
-        raise ValueError("user_id required")
-    goal = (user_context or {}).get("active_goal") or {}
-    goal_id = str(goal.get("id") or "no-goal")
-    target_language = goal.get("target_language") or user_context.get("target_language") or "English"
-    target_level = goal.get("target_level") or "Intermediate"
-    date_str = _today_utc_str()
+    if redis is None:
+        raise HTTPException(503, "daily_material_unavailable")
+    date = _today_utc_str()
     variant = max(0, min(int(variant or 0), 20))
-    cache_key = (
-        # v3 could truncate the third sentence after splitting off a closing quote.
-        f"daily_recall:v4:{user_id}:{goal_id}:{_lang_cache_slug(target_language)}:"
-        f"{date_str}:{variant}"
-    )
+    context = _practice_context(user_context, date, variant=variant)
+    key = f"{context.key('recall', date)}:{variant}"
 
-    cached = await redis.get(cache_key)
-    if cached:
-        try:
-            data = json.loads(cached if isinstance(cached, str) else cached.decode("utf-8"))
-        except Exception:
-            data = None
-        if isinstance(data, dict):
-            sentences = _daily_recall_sentences(data.get("sentences"))
-            if len(sentences) == _DAILY_RECALL_SENTENCE_COUNT:
-                return {**data, "sentences": sentences, "target_language": target_language}
+    async with redis.lock(f"daily_material:recall_lock:{context.user_id}",
+                          timeout=_DAILY_RECALL_TIMEOUT + 5, blocking_timeout=_DAILY_RECALL_TIMEOUT):
+        cached = await _read_daily_material(redis, key)
+        sentences = _daily_recall_sentences(cached.get("sentences"))
+        if len(sentences) == _DAILY_RECALL_SENTENCE_COUNT:
+            return {**cached, "sentences": sentences}
 
-    progress_context = _build_learning_progress_context(user_context)
-    qa_text = await _get_cached_daily_question_text(
-        redis, user_id, target_language, date_str
-    )
-    recent = await _get_daily_recall_history(redis, user_id)
-    avoid = [qa_text] + recent
-    material = {}
-    # Models occasionally ignore the negative list and reproduce the previous
-    # variant. Retry with the rejected output added to the avoidance context;
-    # never cache a switched variant containing an old sentence.
-    for _attempt in range(2):
-        material = await _generate_daily_recall_material(
-            target_language, target_level, progress_context, avoid
-        )
-        if not material or not _daily_recall_overlaps_recent(material, recent):
-            break
-        logger.warning(
-            f"[DAILY_RECALL] duplicate variant rejected user={user_id} variant={variant}"
-        )
-        avoid.extend(material.get("sentences") or [])
-        material = {}
-    if not material:
-        return {}
-    payload = {
-        **material,
-        "target_language": target_language,
-        "recall_date": date_str,
-        "variant": variant,
-        "source": "generated",
-    }
-    await redis.setex(cache_key, _DAILY_QA_TTL_SECONDS, json.dumps(payload, ensure_ascii=False))
-    await _add_daily_recall_history(redis, user_id, payload["sentences"])
-    return payload
+        recent = await _get_daily_recall_history(redis, context.user_id)
+        recent += await _get_daily_qa_history(redis, context.user_id)
+        for attempt in range(2):
+            material = await _generate_daily_recall_material(
+                context.language, context.level, context.prompt, recent, variant * 2 + attempt,
+            )
+            sentences = _daily_recall_sentences(material.get("sentences"), exclude=recent)
+            if len(sentences) != _DAILY_RECALL_SENTENCE_COUNT:
+                logger.info("[DAILY_RECALL] insufficient_fresh_lines variant=%s attempt=%s count=%s",
+                            variant, attempt + 1, len(sentences))
+                continue
+            payload = {
+                "sentences": sentences,
+                "topic": clean_text(material.get("topic")),
+                "scenario": context.scenario,
+                "target_language": context.language,
+                "recall_date": date,
+                "variant": variant,
+                "source": "generated",
+            }
+            async with redis.pipeline() as transaction:
+                _cache_daily_material(transaction, key, payload)
+                _record_daily_history(transaction, f"daily_recall_history:{context.user_id}",
+                                      sentences, _DAILY_RECALL_HISTORY_CAP)
+                await transaction.execute()
+            return payload
+    raise HTTPException(503, "daily_material_unavailable")
+
+
+async def _bounded_daily_material(operation, *, timeout=7):
+    try:
+        return await asyncio.wait_for(operation, timeout=timeout)
+    except HTTPException:
+        raise
+    except Exception as error:
+        logger.warning("[DAILY_MATERIAL] unavailable type=%s", type(error).__name__)
+        raise HTTPException(503, "daily_material_unavailable") from error
 
 
 def _assert_pro(user_ctx: dict) -> None:
@@ -3288,6 +3044,7 @@ class WebSocketCallback(OmniRealtimeCallback):
         # Daily Q&A state (Feature 2)
         self.is_daily_qa_mode = False
         self.daily_qa_question = ""
+        self.daily_qa_target_language = None
         self.daily_qa_completed = False   # Set True after [DAILY_QA_PASSED] detected, suppresses retriggers
         self.daily_qa_ai_response_count = 0  # Counts evaluated real user answers only
         self.processed_daily_qa_turn_ids = set()
@@ -3669,7 +3426,7 @@ class WebSocketCallback(OmniRealtimeCallback):
                 )
                 system_prompt = prompt_manager.generate_daily_qa_prompt(
                     question=self.daily_qa_question,
-                    target_language=target_lang,
+                    target_language=self.daily_qa_target_language or target_lang,
                     native_language=native_lang,
                     target_level=target_level,
                 )
@@ -3677,7 +3434,7 @@ class WebSocketCallback(OmniRealtimeCallback):
                 if extra_directive:
                     logger.info(f"[BATCH_EVAL] Skipping teaching directive in daily_qa mode ({len(extra_directive)} chars)")
                 selected_voice = self.user_context.get('voice') or os.getenv("QWEN3_OMNI_VOICE", "Tina")
-                logger.info(f"[DAILY_QA] Sending daily_qa system prompt (question={self.daily_qa_question[:80]!r})")
+                logger.info("[DAILY_QA] Sending daily_qa system prompt")
                 try:
                     self.conversation.update_session(
                         instructions=system_prompt,
@@ -4988,8 +4745,17 @@ async def websocket_endpoint(websocket: WebSocket, token: str = Query(None), ses
     except HTTPException as error:
         await deny_websocket(websocket, error)
         return
-    user_context = (await get_user_context(token, profile_only=True)
-                    if mode == 'quick_experience' else await get_user_context(token, scenario))
+    try:
+        if mode == "quick_experience":
+            user_context = await get_user_context(token, profile_only=True)
+        elif mode == "daily_qa":
+            user_context = await get_user_context(token, daily_material=True)
+        else:
+            user_context = await get_user_context(token, scenario)
+    except HTTPException as error:
+        await websocket.send_json({"type": "daily_qa_unavailable"})
+        await websocket.close(code=1013)
+        return
     if not user_context:
         await deny_websocket(websocket, HTTPException(503, 'authorization_unavailable'))
         return
@@ -5022,6 +4788,18 @@ async def websocket_endpoint(websocket: WebSocket, token: str = Query(None), ses
             authorization_refresh=lambda: check_access(user_id, scenario, mode),
         )
         return
+    qa_payload = None
+    if mode == "daily_qa":
+        try:
+            qa_payload = await _bounded_daily_material(handle_daily_question(
+                _get_redis_client(), user_context, scenario=scenario, session_id=session_id,
+            ))
+        except HTTPException:
+            await websocket.send_json({"type": "daily_qa_unavailable"})
+            await websocket.close(code=1013)
+            return
+        await websocket.send_json({"type": "daily_qa_ready", "payload": qa_payload})
+
     if voice: user_context['voice'] = voice
     history_messages = []
     try:
@@ -5076,44 +4854,16 @@ async def websocket_endpoint(websocket: WebSocket, token: str = Query(None), ses
 
     # ── Daily Q&A mode bootstrap (Feature 2) ──
     # Must run BEFORE connect_dashscope so _update_session_prompt picks the daily_qa prompt.
-    if mode == 'daily_qa':
+    if qa_payload:
         callback.is_daily_qa_mode = True
-        target_language = (user_context.get("active_goal") or {}).get("target_language") or user_context.get("target_language") or "English"
-        native_language = user_context.get("native_language") or "Chinese"
-        _rc = _get_redis_client()
-        _qa_payload = None
-        if _rc is not None:
-            try:
-                _gt, _int, _gd = _extract_goal_qa_ctx(user_context)
-                _qa_payload = await handle_daily_question(
-                    _rc, user_id, target_language=target_language, native_language=native_language,
-                    goal_type=_gt, interests=_int, goal_description=_gd,
-                    progress_context=_build_learning_progress_context(user_context),
-                )
-            except Exception as _qe:
-                logger.warning(f"[DAILY_QA] handle_daily_question failed: {_qe}")
-        if not _qa_payload:
-            _fb = _fallback_by_language(target_language)
-            _qa_payload = {
-                "question_text": _fb[0]["question_text"],
-                "lang": _fb[0].get("lang", ""),
-                "reference_answer": _fb[0].get("reference_answer", ""),
-                "qa_date": _today_utc_str(),
-                "passed": False,
-            }
-        callback.daily_qa_question = _qa_payload.get("question_text", "")
+        # A resumed question also retains its original language after a goal change.
+        callback.daily_qa_target_language = qa_payload.get("target_language")
+        callback.daily_qa_question = qa_payload["question_text"]
         callback.daily_qa_completed = False  # Always allow detection for new questions
         callback.daily_qa_ai_response_count = 0
         callback.processed_daily_qa_turn_ids.clear()
-        callback.daily_qa_suppress_modal = bool(_qa_payload.get("passed"))  # Suppress WS event if already passed today
-        try:
-            await websocket.send_json({
-                "type": "daily_qa_ready",
-                "payload": _qa_payload,
-            })
-        except Exception as _we:
-            logger.warning(f"[DAILY_QA] failed to send daily_qa_ready: {_we}")
-        logger.info(f"[DAILY_QA] mode=daily_qa activated; question={callback.daily_qa_question[:80]!r}")
+        callback.daily_qa_suppress_modal = bool(qa_payload.get("passed"))
+        logger.info("[DAILY_QA] mode=daily_qa activated")
 
     # ── 初始化双阶段会话状态 ──
     is_recall_mode = (mode == 'recall')
@@ -5802,312 +5552,69 @@ async def health_check():
 from fastapi import Request as _FastAPIRequest
 
 
-@app.get("/daily-recall")
-async def daily_recall_endpoint(request: _FastAPIRequest, variant: int = 0):
-    """Generate/cache today's progress-aware recall script for this learner."""
+async def _daily_material_user(request):
     token = request.cookies.get("accessToken")
     if not token:
         auth_header = request.headers.get("Authorization", "")
         if auth_header.startswith("Bearer "):
             token = auth_header[7:]
     if not token:
-        raise HTTPException(status_code=401, detail="Unauthorized")
+        raise HTTPException(401, "Unauthorized")
+    user = await get_user_context(token, daily_material=True)
+    if not user or not user.get("id"):
+        raise HTTPException(401, "Invalid token")
+    return user
 
-    user_ctx = await get_user_context(token)
-    if not user_ctx or not user_ctx.get("id"):
-        raise HTTPException(status_code=401, detail="Invalid token")
-    redis_client = _get_redis_client()
-    if redis_client is None:
-        return {"data": {"sentences": [], "source": "fallback"}}
-    try:
-        payload = await handle_daily_recall(redis_client, user_ctx, variant=variant)
-    except Exception as e:
-        logger.error(f"[DAILY_RECALL] endpoint error: {e}")
-        return {"data": {"sentences": [], "source": "fallback"}}
-    return {"data": payload or {"sentences": [], "source": "fallback"}}
+
+@app.get("/daily-recall")
+async def daily_recall_endpoint(request: _FastAPIRequest, response: Response, variant: int = 0):
+    user = await _daily_material_user(request)
+    response.headers["Cache-Control"] = "private, no-store"
+    return {"data": await _bounded_daily_material(handle_daily_recall(
+        _get_redis_client(), user, variant=variant,
+    ), timeout=_DAILY_RECALL_TIMEOUT)}
+
+
+async def _daily_question_response(request, action="get", **options):
+    user = await _daily_material_user(request)
+    if action != "get":
+        _assert_pro(user)
+    data = await _bounded_daily_material(handle_daily_question(
+        _get_redis_client(), user, action=action, **options,
+    ))
+    return {"data": data}
 
 
 @app.get("/daily-question")
-async def daily_question_endpoint(request: _FastAPIRequest):
-    """Return today's daily practice question for the authenticated user.
-
-    Auth: JWT via httpOnly cookie `accessToken` or Authorization Bearer header.
-    """
-    token = request.cookies.get("accessToken")
-    if not token:
-        auth_header = request.headers.get("Authorization", "")
-        if auth_header.startswith("Bearer "):
-            token = auth_header[7:]
-    if not token:
-        raise HTTPException(status_code=401, detail="Unauthorized")
-
-    user_ctx = await get_user_context(token)
-    if not user_ctx or not user_ctx.get("id"):
-        raise HTTPException(status_code=401, detail="Invalid token")
-
-    user_id = str(user_ctx["id"])
-    target_language = (user_ctx.get("active_goal") or {}).get("target_language") or user_ctx.get("target_language") or "English"
-    native_language = user_ctx.get("native_language") or "Chinese"
-
-    redis_client = _get_redis_client()
-    if redis_client is None:
-        # Degrade: return a language-appropriate fallback question without caching
-        fallback = _fallback_by_language(target_language)[0]
-        return {
-            "data": {
-                "question_text": fallback["question_text"],
-                "lang": fallback.get("lang", ""),
-                "reference_answer": fallback.get("reference_answer", ""),
-                "qa_date": _today_utc_str(),
-                "passed": False,
-                "cached": False,
-            }
-        }
-
-    try:
-        _gt, _int, _gd = _extract_goal_qa_ctx(user_ctx)
-        payload = await handle_daily_question(
-            redis_client, user_id,
-            target_language=target_language,
-            native_language=native_language,
-            goal_type=_gt, interests=_int, goal_description=_gd,
-            progress_context=_build_learning_progress_context(user_ctx),
-        )
-    except Exception as e:
-        logger.error(f"[DAILY_QA] /daily-question handler error: {e}")
-        raise HTTPException(status_code=500, detail="Failed to get daily question")
-
-    return {"data": payload}
+async def daily_question_endpoint(request: _FastAPIRequest, response: Response):
+    response.headers["Cache-Control"] = "private, no-store"
+    return await _daily_question_response(request)
 
 
-# ---------------------------------------------------------------------------
-# POST /daily-question/re-answer — Pro-only: clear today's passed state so
-# the user can answer the SAME question again.
-# ---------------------------------------------------------------------------
 @app.post("/daily-question/re-answer")
 async def daily_question_re_answer(request: _FastAPIRequest):
-    token = request.cookies.get("accessToken")
-    if not token:
-        auth_header = request.headers.get("Authorization", "")
-        if auth_header.startswith("Bearer "):
-            token = auth_header[7:]
-    if not token:
-        raise HTTPException(status_code=401, detail="Unauthorized")
-
-    user_ctx = await get_user_context(token)
-    if not user_ctx or not user_ctx.get("id"):
-        raise HTTPException(status_code=401, detail="Invalid token")
-    _assert_pro(user_ctx)
-
-    user_id = str(user_ctx["id"])
-    target_language = (user_ctx.get("active_goal") or {}).get("target_language") or user_ctx.get("target_language") or "English"
-    native_language = user_ctx.get("native_language") or "Chinese"
-    date_str = _today_utc_str()
-
-    redis_client = _get_redis_client()
-    if redis_client is None:
-        raise HTTPException(status_code=503, detail="redis_unavailable")
-
-    # Keep passed key — extra practice should not re-trigger pass ceremony
-
-    try:
-        _gt, _int, _gd = _extract_goal_qa_ctx(user_ctx)
-        payload = await handle_daily_question(
-            redis_client, user_id,
-            target_language=target_language,
-            native_language=native_language,
-            goal_type=_gt, interests=_int, goal_description=_gd,
-            progress_context=_build_learning_progress_context(user_ctx),
-        )
-    except Exception as e:
-        logger.error(f"[DAILY_QA] re-answer: handle_daily_question error: {e}")
-        raise HTTPException(status_code=500, detail="Failed to get daily question")
-
-    payload["passed"] = False
-    logger.info(f"[DAILY_QA] re-answer: user={user_id} passed key cleared")
-    return {"data": payload}
+    return await _daily_question_response(request, "re-answer")
 
 
-# ---------------------------------------------------------------------------
-# POST /daily-question/change-question — Pro-only: advance pool to next
-# question AND clear today's passed state.
-# ---------------------------------------------------------------------------
 @app.post("/daily-question/change-question")
 async def daily_question_change_question(request: _FastAPIRequest):
-    token = request.cookies.get("accessToken")
-    if not token:
-        auth_header = request.headers.get("Authorization", "")
-        if auth_header.startswith("Bearer "):
-            token = auth_header[7:]
-    if not token:
-        raise HTTPException(status_code=401, detail="Unauthorized")
-
-    user_ctx = await get_user_context(token)
-    if not user_ctx or not user_ctx.get("id"):
-        raise HTTPException(status_code=401, detail="Invalid token")
-    _assert_pro(user_ctx)
-
-    user_id = str(user_ctx["id"])
-    target_language = (user_ctx.get("active_goal") or {}).get("target_language") or user_ctx.get("target_language") or "English"
-    native_language = user_ctx.get("native_language") or "Chinese"
-    date_str = _today_utc_str()
-
-    redis_client = _get_redis_client()
-    if redis_client is None:
-        raise HTTPException(status_code=503, detail="redis_unavailable")
-
-    try:
-        await redis_client.delete(f"daily_qa_passed:{user_id}:{date_str}")
-    except Exception as e:
-        logger.warning(f"[DAILY_QA] change-question: delete passed key failed: {e}")
-
-    try:
-        _gt, _int, _gd = _extract_goal_qa_ctx(user_ctx)
-        picked = await _advance_daily_qa_pool(
-            redis_client, user_id, date_str,
-            target_language=target_language,
-            native_language=native_language,
-            goal_type=_gt, interests=_int, goal_description=_gd,
-            progress_context=_build_learning_progress_context(user_ctx),
-        )
-    except Exception as e:
-        logger.error(f"[DAILY_QA] change-question: advance failed: {e}")
-        raise HTTPException(status_code=500, detail="Failed to change daily question")
-
-    payload = {
-        "question_text": picked.get("question_text", ""),
-        "lang": picked.get("lang", ""),
-        "reference_answer": picked.get("reference_answer", ""),
-        "qa_date": date_str,
-        "passed": False,
-    }
-    logger.info(f"[DAILY_QA] change-question: user={user_id} new_question={payload['question_text'][:60]!r}")
-    return {"data": payload}
+    return await _daily_question_response(request, "change")
 
 
-# ---------------------------------------------------------------------------
-# GET /daily-question/pool — Pro-only: return 3 candidate questions for
-# selection from today's pool.
-# ---------------------------------------------------------------------------
 @app.get("/daily-question/pool")
-async def daily_question_pool_endpoint(request: _FastAPIRequest):
-    token = request.cookies.get("accessToken")
-    if not token:
-        auth_header = request.headers.get("Authorization", "")
-        if auth_header.startswith("Bearer "):
-            token = auth_header[7:]
-    if not token:
-        raise HTTPException(status_code=401, detail="Unauthorized")
-
-    user_ctx = await get_user_context(token)
-    if not user_ctx or not user_ctx.get("id"):
-        raise HTTPException(status_code=401, detail="Invalid token")
-    _assert_pro(user_ctx)
-
-    user_id = str(user_ctx["id"])
-    target_language = (user_ctx.get("active_goal") or {}).get("target_language") or user_ctx.get("target_language") or "English"
-    native_language = user_ctx.get("native_language") or "Chinese"
-
-    redis_client = _get_redis_client()
-    if redis_client is None:
-        raise HTTPException(status_code=503, detail="redis_unavailable")
-
-    try:
-        questions = await get_daily_question_pool(
-            redis_client, user_id,
-            target_language=target_language,
-            native_language=native_language,
-            count=3,
-            progress_context=_build_learning_progress_context(user_ctx),
-        )
-    except Exception as e:
-        logger.error(f"[DAILY_QA] /daily-question/pool error: {e}")
-        raise HTTPException(status_code=500, detail="Failed to get question pool")
-
-    logger.info(f"[DAILY_QA] pool: user={user_id} returned {len(questions)} candidates")
-    return {"data": {"questions": questions}}
+async def daily_question_pool_endpoint(request: _FastAPIRequest, response: Response):
+    response.headers["Cache-Control"] = "private, no-store"
+    return await _daily_question_response(request, "pool")
 
 
-# ---------------------------------------------------------------------------
-# POST /daily-question/select — Pro-only: select a question from today's pool
-# by index, update Redis picked/index, clear passed state.
-# ---------------------------------------------------------------------------
 @app.post("/daily-question/select")
 async def daily_question_select_endpoint(request: _FastAPIRequest):
-    token = request.cookies.get("accessToken")
-    if not token:
-        auth_header = request.headers.get("Authorization", "")
-        if auth_header.startswith("Bearer "):
-            token = auth_header[7:]
-    if not token:
-        raise HTTPException(status_code=401, detail="Unauthorized")
-
-    user_ctx = await get_user_context(token)
-    if not user_ctx or not user_ctx.get("id"):
-        raise HTTPException(status_code=401, detail="Invalid token")
-    _assert_pro(user_ctx)
-
-    try:
-        body = await request.json()
-    except Exception:
-        body = {}
-    try:
-        idx = int(body.get("index", 0))
-    except (TypeError, ValueError):
-        raise HTTPException(status_code=400, detail="index must be an integer")
-
-    user_id = str(user_ctx["id"])
-    target_language = (user_ctx.get("active_goal") or {}).get("target_language") or user_ctx.get("target_language") or "English"
-    date_str = _today_utc_str()
-    cache_key = f"daily_qa_pool:{user_id}:{_lang_cache_slug(target_language)}:{date_str}"
-    passed_key = f"daily_qa_passed:{user_id}:{date_str}"
-
-    redis_client = _get_redis_client()
-    if redis_client is None:
-        raise HTTPException(status_code=503, detail="redis_unavailable")
-
-    # Keep passed key intact — Pro users doing extra practice should not
-    # re-trigger the pass ceremony. The WS bootstrap reads passed=True
-    # and skips marker detection / auto-pass entirely.
-
-    cached_raw = await redis_client.get(cache_key)
-    if not cached_raw:
-        raise HTTPException(status_code=404, detail="No pool cached")
-
-    try:
-        data = json.loads(cached_raw if isinstance(cached_raw, str) else cached_raw.decode("utf-8"))
-    except Exception:
-        raise HTTPException(status_code=500, detail="Corrupted pool cache")
-
-    if isinstance(data, dict):
-        pool = data.get("pool", []) or []
-    elif isinstance(data, list):
-        pool = data
-    else:
-        pool = []
-
-    if not pool:
-        raise HTTPException(status_code=404, detail="Empty pool")
-    if idx < 0 or idx >= len(pool):
-        raise HTTPException(status_code=400, detail=f"Invalid index {idx}, pool size {len(pool)}")
-
-    picked = pool[idx] if isinstance(pool[idx], dict) else {"question_text": str(pool[idx]), "lang": "", "reference_answer": ""}
-    new_payload = {"pool": pool, "index": idx, "picked": picked}
-    try:
-        await redis_client.setex(cache_key, _DAILY_QA_TTL_SECONDS, json.dumps(new_payload, ensure_ascii=False))
-    except Exception as e:
-        logger.warning(f"[DAILY_QA] select: setex failed: {e}")
-
-    logger.info(f"[DAILY_QA] select: user={user_id} index={idx} question={picked.get('question_text', '')[:60]!r}")
-    return {
-        "data": {
-            "question_text": picked.get("question_text", ""),
-            "reference_answer": picked.get("reference_answer", ""),
-            "lang": picked.get("lang", ""),
-            "qa_date": date_str,
-            "passed": False,
-        }
-    }
+    body = await request.json() if await request.body() else {}
+    index = body.get("index")
+    version = body.get("pool_version")
+    if type(index) is not int or index < 0 or (version is not None and not isinstance(version, str)):
+        raise HTTPException(400, "Invalid question selection")
+    return await _daily_question_response(request, "select", index=index, pool_version=version)
 
 
 # ---------------------------------------------------------------------------

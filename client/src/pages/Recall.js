@@ -4,12 +4,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import { userAPI, aiAPI } from '../services/api';
 import { GuajiMascot } from '../components/GuajiMascot';
 import { createRecallManualRecording } from '../utils/recallManualRecording';
-import {
-  getLocalDateKey,
-  pickProgressAwareRecallScenario,
-  rotateSentencesForVariant,
-  toRecallSentences,
-} from '../utils/dailyTaskMaterial';
+import { getLocalDateKey, toRecallSentences } from '../utils/dailyTaskMaterial';
 
 // Per-sentence flow on /recall:
 //   1. READ aloud while cue is visible        → produces a "read" score
@@ -19,6 +14,7 @@ import {
 // Each step owns one explicit recording; only a manual stop submits it for ASR.
 
 const SIMILARITY_THRESHOLD = 0.6;
+const MATERIAL_TIMEOUT_MS = 18000;
 
 const LANG_TABLE = {
   english:    { bcp47: 'en-US', code: 'en' },
@@ -69,15 +65,6 @@ function similarity(a, b) {
     }
   }
   return 1 - dp[n] / Math.max(m, n);
-}
-
-function extractSentences(tasks) {
-  if (!Array.isArray(tasks)) return [];
-  const values = tasks
-    .map(t => (typeof t === 'string' ? t : (t?.text || t?.description || t?.title || '')))
-    .map(s => String(s || '').trim())
-    .filter(Boolean);
-  return toRecallSentences(values);
 }
 
 // Per-sentence record: which steps passed, last score, last transcript, peek count.
@@ -138,81 +125,53 @@ function Recall() {
   }, []);
   useEffect(() => () => recognitionRef.current?.cancel(), []);
   const recallAbortRef = useRef(null);
-  const [loadingMore, setLoadingMore] = useState(false);
   const [retryVariant, setRetryVariant] = useState(null);
-  const pendingTranslationRef = useRef(null);
-
-  const translateRemaining = useCallback(async ({ signal }) => {
-    const pending = pendingTranslationRef.current;
-    setMaterialError('');
-    setLoadingMore(true);
-    try {
-      while (pending.next < pending.indices.length) {
-        const i = pending.indices[pending.next];
-        const res = await aiAPI.translate(pending.raw[i], pending.language, { signal });
-        if (signal.aborted) return;
-        if (!toRecallSentences([res?.translation]).length) throw new Error('Empty translation');
-        pending.results[i] = res.translation.trim();
-        pending.next++;
-        const prefix = pending.indices.slice(0, pending.next).map(i => pending.results[i]);
-        setSentences(toRecallSentences(prefix));
-        setLoading(false);
-      }
-      try { localStorage.setItem(pending.cacheKey, JSON.stringify(pending.results)); } catch {}
-      pendingTranslationRef.current = null;
-    } catch {
-      if (!signal.aborted) setMaterialError('台词翻译暂时不可用，请重试。');
-    } finally {
-      if (!signal.aborted) setLoadingMore(false);
-    }
-  }, []);
+  const [failedSwitch, setFailedSwitch] = useState(false);
 
   const loadScenario = useCallback(async (knownVariant = null, previousCount = null) => {
-    const switchSet = previousCount !== null;
+    const switchSet = previousCount !== null || (knownVariant !== null && alreadyCompleted);
     recallAbortRef.current?.abort();
     const controller = new AbortController();
     recallAbortRef.current = controller;
-    pendingTranslationRef.current = null;
     const { signal } = controller;
-    cancelRecording();
-    stopPreview();
-    setSynthesizing(false);
-    setPreviewError('');
+    let variant = knownVariant;
+    const deadline = setTimeout(() => {
+      if (signal.aborted) return;
+      controller.abort();
+      if (switchSet) {
+        setFailedSwitch(true);
+        setRetryVariant(variant);
+        setSwitchError('新台词加载超时，请重试。');
+      } else {
+        setRetryVariant(variant);
+        setMaterialError('台词加载超时，请重试。');
+      }
+      setLoading(false);
+      setSwitching(false);
+    }, MATERIAL_TIMEOUT_MS);
     setMaterialError('');
     setSwitchError('');
-    setLoadingMore(false);
-    setRetryVariant(knownVariant);
+    setFailedSwitch(false);
     if (switchSet) setSwitching(true);
     else setLoading(true);
 
-    // Observe a rejection immediately, even if today's completed state lets us
-    // return without consuming the goal. A slow goal never delays that screen.
-    const goalRequest = userAPI.getActiveGoal({ signal }).then(
-      value => ({ value }), error => ({ error })
-    );
     try {
-      let variant = knownVariant;
       if (variant === null) {
-        const today = getLocalDateKey();
         let data;
         try {
-          const res = switchSet ? await userAPI.incrementRecallSwitch({ expectedCount: previousCount, signal })
+          const response = previousCount !== null
+            ? await userAPI.incrementRecallSwitch({ expectedCount: previousCount, signal })
             : await userAPI.getRecallDailyState({ signal });
-          data = res?.data || res;
+          data = response?.data || response;
           if (!Number.isInteger(data?.switch_count) || data.switch_count < 0) {
             throw new Error('Invalid daily switch count');
           }
-        } catch {
-          if (signal.aborted) return;
-          if (switchSet) {
-            setSwitchError('暂时无法确认换题次数，请稍后重试。');
-            return;
-          }
-          if (localStorage.getItem(`recall_completed_${today}`) === 'true') {
+        } catch (error) {
+          if (!signal.aborted && !switchSet && localStorage.getItem(`recall_completed_${getLocalDateKey()}`) === 'true') {
             setAlreadyCompleted(true);
             return;
           }
-          throw new Error('Daily state unavailable');
+          throw error;
         }
         if (signal.aborted) return;
         variant = data.switch_count;
@@ -221,91 +180,63 @@ function Recall() {
           setAlreadyCompleted(true);
           return;
         }
-        setRetryVariant(variant);
       }
 
-      setLoading(true);
-      setSentences([]);
+      const response = await aiAPI.getDailyRecall(variant, { signal });
+      if (signal.aborted) return;
+      const material = response?.data || response;
+      const next = toRecallSentences(material?.sentences);
+      if (!next.length) throw new Error('No daily recall material');
+
+      let language = material.target_language;
+      if (!language) {
+        // Compatibility for older generated payloads during rollout.
+        const goal = await userAPI.getActiveGoal({ signal });
+        if (signal.aborted) return;
+        language = (goal?.goal || goal)?.target_language;
+      }
+      cancelRecording();
+      stopPreview();
+      setSynthesizing(false);
+      setPreviewError('');
+      setTargetLang(resolveLang(language));
+      setScenario({ title: material.scenario || material.topic || 'Daily Recall' });
+      setSentences(next);
       setIdx(0);
       setRows({});
       setIsPeeking(false);
-      const generated = await aiAPI.getDailyRecall(variant, { signal }).catch(() => null);
-      if (signal.aborted) return;
-      const material = generated?.data || generated;
-      const compact = toRecallSentences(material?.sentences);
-      let goal;
-      // Older servers omit the material language. New material is immediately
-      // usable even if the separate active-goal request is still in flight.
-      if (!compact.length || !material.target_language) {
-        const goalResult = await goalRequest;
-        if (signal.aborted) return;
-        if (goalResult.error) throw goalResult.error;
-        goal = goalResult.value?.goal || goalResult.value;
-      }
-      const picked = pickProgressAwareRecallScenario(goal?.scenarios, {
-        goalId: goal?.id, dateKey: getLocalDateKey(), variant,
-      });
-      const lang = resolveLang((compact.length && material.target_language) || goal?.target_language);
-      setTargetLang(lang);
       setAlreadyCompleted(false);
-      if (compact.length) {
-        setScenario({ ...picked, title: material.topic || picked?.title || 'Daily Recall' });
-        setSentences(compact);
-        return;
-      }
-
-      setScenario(picked);
-      const raw = extractSentences(picked?.tasks || []);
-      if (!raw.length) return;
-      const titleSlug = (picked?.title || '').replace(/[^a-zA-Z0-9一-鿿-]/g, '_').slice(0, 40);
-      const cacheKey = `recall_translated_v3_${goal?.id || 'x'}_${titleSlug}_${lang.code}_${JSON.stringify(raw)}`;
-      const indices = rotateSentencesForVariant(raw.map((_, i) => i), variant);
-      try {
-        const cached = JSON.parse(localStorage.getItem(cacheKey));
-        if (Array.isArray(cached) && cached.length === raw.length &&
-            cached.every(text => toRecallSentences([text]).length > 0)) {
-          setSentences(toRecallSentences(indices.map(i => cached[i])));
-          return;
-        }
-      } catch {}
-
-      // At most three source sentences. Translate in display order and expose
-      // each complete prefix immediately, without resetting the active row.
-      pendingTranslationRef.current = {
-        raw, indices, cacheKey, language: lang.code, results: new Array(raw.length), next: 0,
-      };
-      await translateRemaining(controller);
+      setRetryVariant(null);
     } catch {
-      if (!signal.aborted) setMaterialError('台词加载失败，请重试。');
+      if (signal.aborted) return;
+      setRetryVariant(variant);
+      if (switchSet) {
+        setFailedSwitch(true);
+        setSwitchError('新台词加载失败，请重试。');
+      } else {
+        setMaterialError('台词加载失败，请重试。');
+      }
     } finally {
+      clearTimeout(deadline);
       if (!signal.aborted) {
         setLoading(false);
-        setLoadingMore(false);
         setSwitching(false);
       }
       controller.abort();
     }
-  }, [cancelRecording, stopPreview, translateRemaining]);
+  }, [alreadyCompleted, cancelRecording, stopPreview]);
 
+  // Completion changes during practice must not trigger another initial load.
+  const initialLoad = useRef(loadScenario).current;
   useEffect(() => {
-    loadScenario();
+    initialLoad();
     return () => recallAbortRef.current?.abort();
-  }, [loadScenario]);
+  }, [initialLoad]);
 
   const handleSwitchScenario = () => {
     if (switching || (recallAbortRef.current && !recallAbortRef.current.signal.aborted)) return;
-    loadScenario(null, switchCount);
-  };
-
-  const retryTranslation = async () => {
-    if (!pendingTranslationRef.current || !recallAbortRef.current.signal.aborted) return;
-    const controller = new AbortController();
-    recallAbortRef.current = controller;
-    try {
-      await translateRemaining(controller);
-    } finally {
-      controller.abort();
-    }
+    if (failedSwitch && retryVariant !== null) loadScenario(retryVariant);
+    else loadScenario(null, switchCount);
   };
 
   const currentSentence = sentences[idx] || '';
@@ -315,7 +246,7 @@ function Recall() {
   const readPassed = (row.read ?? 0) >= SIMILARITY_THRESHOLD;
   const recitePassed = (row.recite ?? 0) >= SIMILARITY_THRESHOLD;
   const canAdvance = readPassed && recitePassed;
-  const canGoNext = canAdvance && !(isLast && (loadingMore || materialError));
+  const canGoNext = canAdvance;
 
   // Freeze sentence and step for the entire explicit recording, including
   // browser recognition restarts and the final result delivered after stop.
@@ -473,8 +404,8 @@ function Recall() {
 
   const progressLabel = useMemo(() => {
     if (totalSentences === 0) return '';
-    return `${idx + 1} / ${loadingMore ? '…' : totalSentences}`;
-  }, [idx, totalSentences, loadingMore]);
+    return `${idx + 1} / ${totalSentences}`;
+  }, [idx, totalSentences]);
 
   if (loading) {
     return (
@@ -496,7 +427,7 @@ function Recall() {
   }
 
   if (alreadyCompleted) {
-    const canSwitch = switchCount < FREE_SWITCH_LIMIT;
+    const canSwitch = failedSwitch || switchCount < FREE_SWITCH_LIMIT;
     return (
       <div className="flex flex-col items-center justify-center h-screen px-6 text-center bg-background-light">
         <div style={{ fontSize: 56 }}>🎉</div>
@@ -511,7 +442,7 @@ function Recall() {
             className="mt-5 px-5 py-2.5 rounded-xl text-white text-sm font-semibold"
             style={{ background: 'linear-gradient(135deg, #637FF1, #a47af6)' }}
           >
-            {switching ? '正在生成新句子…' : `切换下一组句子练习（剩余 ${FREE_SWITCH_LIMIT - switchCount} 次）`}
+            {switching ? '正在生成新句子…' : failedSwitch ? '重试加载台词' : `切换下一组句子练习（剩余 ${FREE_SWITCH_LIMIT - switchCount} 次）`}
           </button>
         ) : (
           <p className="mt-4 text-xs text-slate-400">今日免费切换次数已用完（{FREE_SWITCH_LIMIT}/{FREE_SWITCH_LIMIT}）</p>
@@ -708,11 +639,6 @@ function Recall() {
         })()}
 
         {/* Navigation */}
-        {materialError && (
-          <div role="alert" className="text-sm text-red-600">
-            后续台词加载失败。 <button onClick={retryTranslation}>重试加载台词</button>
-          </div>
-        )}
         <div className="flex items-center gap-3">
           <button
             onClick={goPrev}
@@ -728,7 +654,7 @@ function Recall() {
             style={{ background: canGoNext ? 'linear-gradient(135deg, #637FF1, #a47af6)' : '#94A3B8' }}
             title={canAdvance ? '' : '需先完成跟读和背诵两步'}
           >
-            {isLast && loadingMore ? '加载下一句…' : isLast ? '完成' : '下一句 →'}
+            {isLast ? '完成' : '下一句 →'}
           </button>
         </div>
       </footer>

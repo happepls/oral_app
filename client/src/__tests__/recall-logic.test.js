@@ -8,7 +8,7 @@
 
 // ---- replicated verbatim from client/src/pages/Recall.js ----
 
-import { rotateSentencesForVariant, toRecallSentences } from '../utils/dailyTaskMaterial';
+import { toRecallSentences } from '../utils/dailyTaskMaterial';
 
 function normalize(s) {
   return (s || '')
@@ -197,21 +197,6 @@ describe('extractSentences', () => {
       '询问价格！',
       '表示感谢。',
     ]);
-  });
-});
-
-describe('rotateSentencesForVariant', () => {
-  test('changes the first fallback sentence when a new variant is selected', () => {
-    const sentences = ['first', 'second', 'third'];
-    expect(rotateSentencesForVariant(sentences, 0)).toEqual(sentences);
-    expect(rotateSentencesForVariant(sentences, 1)).toEqual(['second', 'third', 'first']);
-    expect(rotateSentencesForVariant(sentences, 2)).toEqual(['third', 'first', 'second']);
-    expect(rotateSentencesForVariant(sentences, 3)).toEqual(['third', 'second', 'first']);
-  });
-
-  test('keeps empty and single-sentence fallbacks safe', () => {
-    expect(rotateSentencesForVariant([], 3)).toEqual([]);
-    expect(rotateSentencesForVariant(['only'], 3)).toEqual(['only']);
   });
 });
 
