@@ -2,6 +2,25 @@ import React from 'react';
 import { act, fireEvent, render, waitFor } from '@testing-library/react';
 import GoogleSignInButton from './GoogleSignInButton';
 
+test('a blocked Google script does not report a failed sign-in attempt', async () => {
+  const previousClientId = process.env.REACT_APP_GOOGLE_CLIENT_ID;
+  process.env.REACT_APP_GOOGLE_CLIENT_ID = 'test.apps.googleusercontent.com';
+  const onError = jest.fn();
+  const warning = jest.spyOn(console, 'warn').mockImplementation(() => {});
+  render(<GoogleSignInButton locale="en" label="Sign in with Google" width="300" onError={onError} />);
+
+  try {
+    const script = document.querySelector('script[src*="accounts.google.com/gsi/client"]');
+    await act(async () => fireEvent.error(script));
+    expect(script).not.toBeInTheDocument();
+    expect(onError).not.toHaveBeenCalled();
+  } finally {
+    warning.mockRestore();
+    if (previousClientId === undefined) delete process.env.REACT_APP_GOOGLE_CLIENT_ID;
+    else process.env.REACT_APP_GOOGLE_CLIENT_ID = previousClientId;
+  }
+});
+
 test('loads and renders Google sign-in in the UI language and keeps the credential callback on switch', async () => {
   const previousClientId = process.env.REACT_APP_GOOGLE_CLIENT_ID;
   process.env.REACT_APP_GOOGLE_CLIENT_ID = 'test.apps.googleusercontent.com';

@@ -51,7 +51,11 @@ export default function GoogleSignInButton({ locale, label, width, onSuccess, on
         },
       });
       setIdentity(sdk);
-    }).catch(() => { if (active) callbacks.current.onError(); });
+    }).catch(() => {
+      // A blocked SDK leaves email and phone sign-in available. The error
+      // callback is reserved for an actual Google credential attempt.
+      if (active) console.warn('Google sign-in is unavailable.');
+    });
     return () => { active = false; };
   }, [clientId]);
 
