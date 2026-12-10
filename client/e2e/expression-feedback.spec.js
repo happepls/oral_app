@@ -4,6 +4,7 @@ const AxeBuilder = require('@axe-core/playwright').default;
 test('tutor replies show guidance without cards and preserve task progress @critical', async ({ page }, testInfo) => {
   const language = testInfo.project.use.locale === 'en-US' ? 'en' : 'zh';
   const labels = require(`../src/i18n/locales/${language}.json`);
+  const conversation = labels.conversation_ui;
   const animated = testInfo.project.name === 'chromium-desktop';
   await page.emulateMedia({ reducedMotion: animated ? 'no-preference' : 'reduce' });
   const user = { id: 'expression-test', username: 'Practice', native_language: 'zh', target_language: 'en' };
@@ -96,7 +97,8 @@ test('tutor replies show guidance without cards and preserve task progress @crit
   });
   await page.goto('/conversation?scenario=Restaurant');
   await page.evaluate(dark => document.documentElement.classList.toggle('dark', dark), testInfo.project.use.colorScheme === 'dark');
-  await expect(page.getByRole('list', { name: '场景子任务' })).toContainText('Order steak');
+  await expect(page.getByRole('list', { name: conversation.subtasks })).toContainText('Order steak');
+  const progress = page.getByRole('progressbar', { name: conversation.subtask_progress, exact: true });
   await expect.poll(() => page.evaluate(() => window.testSockets.some(s => s.readyState === 1 && s.url.includes('/realtime')))).toBe(true);
   const emit = (type, payload) => page.evaluate(({ type, payload }) => {
     window.testSockets.filter(s => s.readyState === 1 && s.url.includes('/realtime')).forEach(s => s.onmessage?.({ data: JSON.stringify({ type, payload }) }));
@@ -116,14 +118,14 @@ test('tutor replies show guidance without cards and preserve task progress @crit
     teaching_mode: 'correct', off_topic: false,
     errors: [{ original: 'I want eat steak', corrected: 'I want to eat steak', explanation_l1: 'want 后接 to 加动词原形。' }],
     alternatives: ["I'd like the steak, please.", 'Could I have the steak?'], next_question_locked: '' };
-  const card = page.getByRole('complementary', { name: '表达建议' });
+  const card = page.getByRole('complementary', { name: labels.expression_feedback_title });
   await expect(card).toHaveCount(0); // old backend / absent event remains usable
   await emit('expression_feedback', feedback);
   await emit('expression_feedback', feedback);
   await expect(card).toHaveCount(0);
   await expect(page.getByRole('textbox')).toHaveCount(0);
   await expect(page.getByText('Use want to eat. Say: I want to eat steak. Try that again.')).toBeVisible();
-  await expect(page.getByRole('progressbar', { name: '当前子任务进度', exact: true })).toHaveAttribute('aria-valuenow', '33');
+  await expect(progress).toHaveAttribute('aria-valuenow', '33');
   await emit('expression_feedback', { ...feedback, turn_id: 'old', scoring_generation: 2 });
   await expect(card).toHaveCount(0);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize().width + 1);
@@ -132,11 +134,11 @@ test('tutor replies show guidance without cards and preserve task progress @crit
   await expect(pendingReply).toHaveCount(0);
   const record = async () => {
     const previousSubmissions = await page.evaluate(() => window.sentMessages.filter(m => m.type === 'user_audio_ended').length);
-    await page.getByRole('button', { name: language === 'en' ? 'Tap to speak' : '点击说话', exact: true }).click();
+    await page.getByRole('button', { name: labels.qa_ui.tap_to_speak, exact: true }).click();
     await expect(page.getByTestId('recording-controls')).toBeVisible();
     await expect(pendingReply).toHaveCount(0);
     await page.evaluate(() => window.testWorklet.port.onmessage({ data: { type: 'audio_data', buffer: new Int16Array(800) } }));
-    await page.getByTitle('发送', { exact: true }).click();
+    await page.getByTitle(conversation.send_recording, { exact: true }).click();
     // Stop drains the worklet asynchronously. Wait for this recording's commit,
     // including on later turns, before reading its audio or injecting a reply.
     await expect.poll(() => page.evaluate(() => window.sentMessages.filter(m => m.type === 'user_audio_ended').length)).toBe(previousSubmissions + 1);
@@ -153,11 +155,11 @@ test('tutor replies show guidance without cards and preserve task progress @crit
   await pendingReply.scrollIntoViewIfNeeded();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(page.viewportSize().width + 1);
   await page.screenshot({ path: testInfo.outputPath('ai-reply-pending.png') });
-  await page.getByRole('button', { name: '进入 CC 沉浸模式', exact: true }).click();
+  await page.getByRole('button', { name: conversation.cc_enter, exact: true }).click();
   await expect(pendingReply).toBeVisible();
   await expect(pendingReply).toHaveCount(1);
   await page.screenshot({ path: testInfo.outputPath('ai-reply-pending-cc.png') });
-  await page.getByRole('button', { name: '退出 CC 沉浸模式', exact: true }).first().click();
+  await page.getByRole('button', { name: conversation.cc_exit, exact: true }).first().click();
   await expect(pendingReply).toBeVisible();
   const pcm = responseId => page.evaluate(responseId => {
     const id = new TextEncoder().encode(responseId);
@@ -192,8 +194,8 @@ test('tutor replies show guidance without cards and preserve task progress @crit
   await expect(page.getByText('Did you mean medium or medium rare?')).toBeVisible();
   await expect(card).toHaveCount(0);
   await expect(page.getByRole('textbox')).toHaveCount(0);
-  await expect(page.getByRole('button', { name: '发送我的回答' })).toHaveCount(0);
-  await expect(page.getByRole('progressbar', { name: '当前子任务进度', exact: true })).toHaveAttribute('aria-valuenow', '33');
+  await expect(page.getByRole('button', { name: labels.expression_feedback_send })).toHaveCount(0);
+  await expect(progress).toHaveAttribute('aria-valuenow', '33');
   await page.screenshot({ path: testInfo.outputPath('clarification-in-tutor-reply.png') });
   const confirmedInputId = await record();
   await expect(pendingReply).toBeVisible();
@@ -202,7 +204,7 @@ test('tutor replies show guidance without cards and preserve task progress @crit
   await expect(page.getByText("I'd like the steak medium rare, please.")).toBeVisible();
   expect(await page.evaluate(() => window.sentMessages.filter(m => m.type === 'text_message'))).toEqual([]);
   await emit('teaching_state', { ...current, status: 'retry' });
-  await expect(page.getByText('本轮暂时无法完成，请重新录音或稍后重试。')).toHaveCount(0);
+  await expect(page.getByText(labels.teaching_retry)).toHaveCount(0);
   await expect(pendingReply).toBeVisible(); // a stale retry cannot hide it
   await emit('teaching_state', { ...current, input_id: confirmedInputId, turn_id: 'u3', status: 'retry' });
   await expect(pendingReply).toHaveCount(0);
@@ -213,11 +215,11 @@ test('tutor replies show guidance without cards and preserve task progress @crit
   await page.evaluate(() => { window.confirm = () => true; });
   await Promise.all([
     page.waitForEvent('framenavigated', { predicate: frame => frame === page.mainFrame() }),
-    page.getByRole('button', { name: '重新练习当前场景', exact: true }).click(),
+    page.getByRole('button', { name: conversation.restart_scenario, exact: true }).click(),
   ]);
   await expect.poll(() => page.evaluate(() => window.testSockets?.some(s => s.readyState === 1 && s.url.includes('/realtime')))).toBe(true);
   await expect.poll(() => task.scoring_generation).toBe(4);
-  await expect(page.getByRole('progressbar', { name: '当前子任务进度', exact: true })).toHaveAttribute('aria-valuenow', '0');
+  await expect(progress).toHaveAttribute('aria-valuenow', '0');
   await emit('expression_feedback', feedback);
   await expect(card).toHaveCount(0);
 });
