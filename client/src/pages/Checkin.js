@@ -232,7 +232,7 @@ function Checkin() {
             transition={{ delay: 0.25 }}
             className="bg-white dark:bg-slate-800 rounded-2xl p-4 shadow-brand border border-slate-100 dark:border-slate-700"
           >
-            <h3 className="font-medium text-slate-900 dark:text-white mb-3">打卡记录</h3>
+            <h3 className="font-medium text-slate-900 dark:text-white mb-3">{t('qa_ui.checkin_history')}</h3>
             <div className="space-y-2 max-h-80 overflow-y-auto">
               {history.slice(0, 10).map((record, idx) => (
                 <div key={idx} className="flex items-center justify-between py-2 border-b border-slate-100 dark:border-slate-700 last:border-0">
@@ -242,9 +242,9 @@ function Checkin() {
                     </div>
                     <div>
                       <p className="text-sm font-medium text-slate-900 dark:text-white">
-                        {new Date(record.checkin_date).toLocaleDateString('zh-CN', { month: 'short', day: 'numeric' })}
+                        {new Date(record.checkin_date).toLocaleDateString(i18n.resolvedLanguage, { month: 'short', day: 'numeric' })}
                       </p>
-                      <p className="text-xs text-slate-500">连续 {record.streak_count} 天</p>
+                      <p className="text-xs text-slate-500">{t('qa_ui.checkin_streak_days', { days: record.streak_count })}</p>
                     </div>
                   </div>
                   <span className="text-sm font-medium text-success">+{record.points_earned}</span>
@@ -271,12 +271,12 @@ function Checkin() {
               className="bg-white dark:bg-slate-800 rounded-3xl p-6 mx-4 max-w-sm w-full text-center shadow-brand-lg"
             >
               <div className="text-5xl mb-4">🎉</div>
-              <h2 className="text-xl font-bold text-slate-900 dark:text-white mb-2">打卡成功！</h2>
+              <h2 className="text-xl font-bold text-slate-900 dark:text-white mb-2">{t('qa_ui.checkin_success')}</h2>
               <p className="text-slate-600 dark:text-slate-400 mb-1">
-                获得 <span className="text-success font-bold">{checkinResult.pointsEarned || checkinResult.checkin?.points_earned}</span> 积分
+                {t('qa_ui.checkin_points_earned', { points: checkinResult.pointsEarned ?? checkinResult.checkin?.points_earned })}
               </p>
               <p className="text-sm text-slate-500 mb-6">
-                连续打卡 <span className="font-medium text-primary">{checkinResult.streak || checkinResult.checkin?.streak_count}</span> 天
+                {t('qa_ui.checkin_streak_days', { days: checkinResult.streak ?? checkinResult.checkin?.streak_count })}
               </p>
               <motion.button
                 whileHover={{ scale: 1.01 }}
@@ -285,7 +285,7 @@ function Checkin() {
                 className="w-full py-3 text-white rounded-xl font-bold"
                 style={{ background: 'linear-gradient(135deg, #637FF1, #a47af6)' }}
               >
-                太棒了！
+                {t('qa_ui.checkin_done')}
               </motion.button>
             </motion.div>
           </motion.div>

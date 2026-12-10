@@ -38,7 +38,8 @@ async function main() {
       else if (stats.hasErrors()) reject(new Error(stats.toString({ all: false, errors: true })));
       else resolve();
     }));
-    const markup = await require(renderer).default();
+    const { default: renderHomepage, SUPPORTED_LANGS } = require(renderer);
+    const markup = await renderHomepage();
     if (!markup.includes('mailto:admin@guajiguaji.top') || !markup.includes('guajiguaji')) {
       throw new Error('Public homepage content is incomplete');
     }
@@ -51,12 +52,21 @@ async function main() {
     const template = fs.readFileSync(path.join(build, 'index.html'), 'utf8');
     if (!template.includes('<div id="root"></div>')) throw new Error('Unexpected CRA entrypoint');
     const withoutFallback = template.replace(/<noscript>[\s\S]*?<\/noscript>/, '');
-    const homepage = withoutFallback.replace('<div id="root"></div>',
+    // Keep the Chinese, crawlable fallback visible for Chinese and when JS is disabled.
+    // A user with another interface language waits for React without a Chinese flash.
+    const localeGate = `<style>html[data-hide-homepage-fallback] #root[data-prerendered-homepage]{visibility:hidden}</style>
+<script>(()=>{try{const supported=${JSON.stringify(SUPPORTED_LANGS)};
+const candidates=[localStorage.getItem('ui_language'),navigator.language,...(navigator.languages||[])];
+const language=candidates.map(code=>code?.split(/[-_]/)[0].toLowerCase()).find(code=>supported.includes(code))||'zh';
+if(language!=='zh'){document.documentElement.lang=language;document.title='Guaji AI';document.documentElement.setAttribute('data-hide-homepage-fallback','');}
+}catch{}})();</script>`;
+    const homepage = withoutFallback.replace('</head>', `${localeGate}</head>`).replace('<div id="root"></div>',
       `<div id="root" data-prerendered-homepage="true">${publicMarkup}</div>`);
     // Keep the metadata nodes so PageMetadata can restore them on client-side
     // navigation to /. The shell is never indexable before React starts.
     const shell = withoutFallback
       .replace('content="index,follow"', 'content="noindex,nofollow"')
+      .replace(/<title>[^<]*<\/title>/, '<title>Guaji AI</title>')
       .replace(/(<link rel="canonical") href="[^"]*"/, '$1')
       .replace('id="homepage-structured-data" type="application/ld+json"',
         'id="homepage-structured-data" type="application/json"');

@@ -13,32 +13,17 @@ import de from './locales/de.json';
 import pt from './locales/pt.json';
 import ru from './locales/ru.json';
 
-// ──────────────────────────────────────────────
-// Country code → UI language mapping
-// ──────────────────────────────────────────────
-const COUNTRY_LANG_MAP = {
-  CN: 'zh', TW: 'zh', HK: 'zh', MO: 'zh',
-  JP: 'ja',
-  KR: 'ko',
-  DE: 'de', AT: 'de', LI: 'de',
-  FR: 'fr', BE: 'fr', MC: 'fr', LU: 'fr',
-  BR: 'pt', PT: 'pt', MZ: 'pt', AO: 'pt', CV: 'pt', GW: 'pt', ST: 'pt', TL: 'pt',
-  RU: 'ru', KZ: 'ru', BY: 'ru',
-  ES: 'es', MX: 'es', CO: 'es', AR: 'es', CL: 'es', PE: 'es',
-  VE: 'es', EC: 'es', GT: 'es', CU: 'es', BO: 'es', DO: 'es',
-  HN: 'es', PY: 'es', SV: 'es', NI: 'es', CR: 'es', PA: 'es', UY: 'es', GQ: 'es',
-};
-
 // Synchronous: pick best language before first render
-function getInitialLanguage() {
-  const cached = localStorage.getItem('ui_language');
-  if (cached && SUPPORTED_LANGS.includes(cached)) return cached;
-
-  const browserLang = navigator.language?.split('-')[0]?.toLowerCase();
-  if (SUPPORTED_LANGS.includes(browserLang)) return browserLang;
-
-  return 'en';
+export function getInitialLanguage(saved, browserLanguages) {
+  for (const candidate of [saved, ...browserLanguages]) {
+    const language = candidate?.split(/[-_]/)[0].toLowerCase();
+    if (SUPPORTED_LANGS.includes(language)) return language;
+  }
+  return 'zh';
 }
+
+const savedLanguage = localStorage.getItem('ui_language');
+const initialLanguage = getInitialLanguage(savedLanguage, [navigator.language, ...(navigator.languages || [])]);
 
 // ──────────────────────────────────────────────
 // Translations - Load from separate JSON files
@@ -60,7 +45,8 @@ const resources = {
 // ──────────────────────────────────────────────
 i18n.use(initReactI18next).init({
   resources,
-  lng: getInitialLanguage(),
+  lng: initialLanguage,
+  supportedLngs: SUPPORTED_LANGS,
   fallbackLng: 'en',
   interpolation: { escapeValue: false },
 });
@@ -70,10 +56,15 @@ i18n.use(initReactI18next).init({
 // Uses navigator.language (browser/OS locale) which already reflects
 // the user's region preference — privacy-safe, no external requests.
 // ──────────────────────────────────────────────
-if (!localStorage.getItem('ui_language')) {
-  const detected = getInitialLanguage();
-  localStorage.setItem('ui_language', detected);
+if (savedLanguage !== initialLanguage) {
+  localStorage.setItem('ui_language', initialLanguage);
 }
+
+window.addEventListener('storage', event => {
+  if (event.key === 'ui_language' && SUPPORTED_LANGS.includes(event.newValue) && event.newValue !== i18n.language) {
+    void i18n.changeLanguage(event.newValue);
+  }
+});
 
 export { SUPPORTED_LANGS };
 export default i18n;

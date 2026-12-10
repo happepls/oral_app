@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { useTranslation } from 'react-i18next';
 
 const AudioBar = ({ duration: propDuration, onClick, isActive = false, audioUrl, isOwnMessage = false }) => {
+  const { t } = useTranslation();
   const [actualDuration, setActualDuration] = useState(propDuration);
 
   // Calculate actual duration when audioUrl changes
@@ -61,7 +63,7 @@ const AudioBar = ({ duration: propDuration, onClick, isActive = false, audioUrl,
           e.stopPropagation();
           onClick();
         }}
-        aria-label={isActive ? '暂停' : '播放'}
+        aria-label={t(isActive ? 'conversation_ui.pause' : 'conversation_ui.play')}
       >
         <span aria-hidden="true" className="material-symbols-outlined text-base leading-none">
           {isActive ? 'pause' : 'play_arrow'}

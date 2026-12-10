@@ -1,4 +1,7 @@
+import { useTranslation } from 'react-i18next';
+
 export function MicBar({ recording, onMic, onRestart, label, secondary, className = '' }) {
+  const { t } = useTranslation();
   return (
     <div className={className} style={{
       padding: '12px 16px 18px', display: 'flex', alignItems: 'center', gap: 10,
@@ -15,7 +18,7 @@ export function MicBar({ recording, onMic, onRestart, label, secondary, classNam
         animation: recording ? 'mic-pulse 1.2s ease-in-out infinite' : 'none',
       }}>
         <span style={{ fontSize: 18, lineHeight: 1 }}>🎤</span>
-        {recording ? '正在录音…' : label || '点击说话'}
+        {recording ? t('conversation_ui.recording') : label || t('qa_ui.tap_to_speak')}
       </button>
       {secondary}
       {onRestart && (

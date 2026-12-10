@@ -3,6 +3,8 @@ import { act, fireEvent, render, screen } from '@testing-library/react';
 import Recall, { resolveLang } from '../pages/Recall';
 import { aiAPI, userAPI } from '../services/api';
 import { createRecallManualRecording } from '../utils/recallManualRecording';
+import { I18nextProvider } from 'react-i18next';
+import i18n from '../i18n';
 
 jest.mock('../utils/recallManualRecording', () => ({ createRecallManualRecording: jest.fn() }));
 
@@ -21,7 +23,9 @@ let engines;
 let audio;
 const send = text => act(() => { engines.at(-1).onComplete(text); engines.at(-1).onEnd(); });
 const start = () => fireEvent.click(screen.getByRole('button', { name: /クリック|点击说话/ }));
-beforeEach(() => {
+const renderRecall = () => render(<I18nextProvider i18n={i18n}><Recall /></I18nextProvider>);
+beforeEach(async () => {
+  await i18n.changeLanguage('zh');
   jest.clearAllMocks();
   localStorage.clear();
   engines = [];
@@ -43,8 +47,36 @@ beforeEach(() => {
 });
 afterEach(() => { delete window.MediaRecorder; jest.useRealTimers(); });
 
+test('a completed recall switches interface language in place and keeps the daily switch count', async () => {
+  userAPI.getRecallDailyState.mockResolvedValue({ completed: true, switch_count: 2 });
+  renderRecall();
+  await screen.findByRole('heading', { name: '今日复述已完成！' });
+
+  await act(() => i18n.changeLanguage('en'));
+
+  expect(screen.getByRole('heading', { name: "Today's recall is complete!" })).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Practice the next set (1 left)' })).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Back to Home' })).toBeVisible();
+  expect(userAPI.getRecallDailyState).toHaveBeenCalledTimes(1);
+});
+
+test('uses the English interface with Japanese practice material and retranslates a recording error', async () => {
+  await i18n.changeLanguage('en');
+  renderRecall();
+  expect(await screen.findByText(target)).toBeVisible();
+  fireEvent.click(screen.getByRole('button', { name: /tap to read aloud/i }));
+  expect(engines[0].language).toBe('ja');
+  act(() => { engines[0].onError('transcription-timeout'); engines[0].onEnd(); });
+  expect(screen.getByRole('alert')).toHaveTextContent('Transcription timed out.');
+
+  await act(() => i18n.changeLanguage('zh'));
+  expect(screen.getByRole('alert')).toHaveTextContent('转写等待超时');
+  expect(screen.getByText(target)).toBeVisible();
+  expect(aiAPI.getDailyRecall).toHaveBeenCalledTimes(1);
+});
+
 test('manual recording waits through pauses and both steps require stop', async () => {
-  render(<Recall />);
+  renderRecall();
   await screen.findByText(target);
   expect(screen.getByText(/停顿不会结束录音/)).toBeVisible();
   start();
@@ -65,7 +97,7 @@ test('manual recording waits through pauses and both steps require stop', async 
 });
 
 test('failed retry clears previous score and transcript without passing the step', async () => {
-  render(<Recall />);
+  renderRecall();
   await screen.findByText(target);
   start();
   fireEvent.click(screen.getByRole('button', { name: /点击结束/ }));
@@ -83,7 +115,7 @@ test.each(['japanese', 'ja', 'ja-JP', 'jp'])('%s resolves recognition and transl
 });
 
 test('final server transcript scores after stop then moves reading to memory', async () => {
-  render(<Recall />);
+  renderRecall();
   await screen.findByText(target);
   start();
   expect(engines[0].language).toBe('ja');
@@ -102,7 +134,7 @@ test('final server transcript scores after stop then moves reading to memory', a
 });
 
 test('genuine repeated final speech lowers score instead of being deduplicated', async () => {
-  render(<Recall />);
+  renderRecall();
   await screen.findByText(target);
   start();
   fireEvent.click(screen.getByRole('button', { name: /点击结束/ }));
@@ -112,7 +144,7 @@ test('genuine repeated final speech lowers score instead of being deduplicated',
 });
 
 test('missing final event exits recognizing with retry and no score', async () => {
-  render(<Recall />);
+  renderRecall();
   await screen.findByText(target);
   start();
   fireEvent.click(screen.getByRole('button', { name: /点击结束/ }));
@@ -125,7 +157,7 @@ test('missing final event exits recognizing with retry and no score', async () =
 test('generation failure retries the same variant without translating task instructions', async () => {
   aiAPI.getDailyRecall.mockRejectedValueOnce(new Error('unavailable'))
     .mockResolvedValueOnce({ target_language: 'Japanese', sentences: [target] });
-  render(<Recall />);
+  renderRecall();
   await screen.findByRole('alert');
   fireEvent.click(screen.getByRole('button', { name: '重试加载台词' }));
   await screen.findByText(target);
@@ -135,7 +167,7 @@ test('generation failure retries the same variant without translating task instr
 
 test('TTS failure is retryable; recording stops playing audio and disables preview', async () => {
   aiAPI.tts.mockRejectedValueOnce(new Error('503')).mockResolvedValueOnce(new Blob(['audio']));
-  render(<Recall />);
+  renderRecall();
   await screen.findByText(target);
   fireEvent.click(screen.getByTitle('试听'));
   fireEvent.click(await screen.findByText('语音合成或播放失败，请重试'));
@@ -151,7 +183,7 @@ test('confirmed variant loads generated Japanese material without a goal round t
   let resolveState;
   userAPI.getRecallDailyState.mockReturnValueOnce(new Promise(resolve => { resolveState = resolve; }));
   aiAPI.getDailyRecall.mockResolvedValueOnce({ target_language: 'Japanese', sentences: [`【—《<${target}>》】`] });
-  render(<Recall />);
+  renderRecall();
   expect(aiAPI.getDailyRecall).not.toHaveBeenCalled();
   await act(async () => resolveState({ completed: false, switch_count: 2 }));
   expect(aiAPI.getDailyRecall).toHaveBeenCalledWith(2, expect.any(Object));
@@ -168,7 +200,7 @@ test('rapid switch is charged once and leaving before confirmation discards the 
   let confirm;
   userAPI.getRecallDailyState.mockResolvedValueOnce({ completed: true, switch_count: 1 });
   userAPI.incrementRecallSwitch.mockReturnValueOnce(new Promise(resolve => { confirm = resolve; }));
-  const view = render(<Recall />);
+  const view = renderRecall();
   const button = await screen.findByRole('button', { name: /切换下一组/ });
   fireEvent.click(button);
   fireEvent.click(button);
@@ -184,7 +216,7 @@ test('pending material reaches the deadline and the late result is discarded', a
   try {
     let finish;
     aiAPI.getDailyRecall.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
-    render(<Recall />);
+    renderRecall();
     await act(async () => {});
     const signal = aiAPI.getDailyRecall.mock.calls[0][1].signal;
     act(() => jest.advanceTimersByTime(18000));
@@ -199,7 +231,7 @@ test('pending material reaches the deadline and the late result is discarded', a
 
 test('completed practice renders without requesting material or goal', async () => {
   userAPI.getRecallDailyState.mockResolvedValueOnce({ completed: true, switch_count: 2 });
-  render(<Recall />);
+  renderRecall();
   await screen.findByText('今日复述已完成！');
   expect(userAPI.getActiveGoal).not.toHaveBeenCalled();
   expect(aiAPI.getDailyRecall).not.toHaveBeenCalled();
@@ -210,7 +242,7 @@ test('retry after a completed-set switch failure opens new material without char
   userAPI.incrementRecallSwitch.mockResolvedValue({ switch_count: 1 });
   aiAPI.getDailyRecall.mockRejectedValueOnce(new Error('unavailable')).mockResolvedValueOnce({ sentences: [target] });
   aiAPI.translate.mockRejectedValueOnce(new Error('500'));
-  render(<Recall />);
+  renderRecall();
   fireEvent.click(await screen.findByRole('button', { name: /切换下一组/ }));
   fireEvent.click(await screen.findByRole('button', { name: '重试加载台词' }));
   await screen.findByText(target);
@@ -226,7 +258,7 @@ test('a completed-set switch accepts fresh material after the old eight-second d
     userAPI.getRecallDailyState.mockResolvedValue({ completed: true, switch_count: 0 });
     userAPI.incrementRecallSwitch.mockResolvedValue({ switch_count: 1 });
     aiAPI.getDailyRecall.mockReturnValueOnce(new Promise(resolve => { resolveMaterial = resolve; }));
-    render(<Recall />);
+    renderRecall();
     await act(async () => {});
     fireEvent.click(screen.getByRole('button', { name: /切换下一组/ }));
     await act(async () => {});
@@ -247,7 +279,7 @@ test.each(['server', 'offline'])('initial %s completion does not request materia
     localStorage.getItem.mockImplementation(key => key.startsWith('recall_completed_') ? 'true' : null);
   }
   aiAPI.getDailyRecall.mockRejectedValue(new Error('unavailable'));
-  render(<Recall />);
+  renderRecall();
   await screen.findByText('今日复述已完成！');
   expect(aiAPI.getDailyRecall).not.toHaveBeenCalled();
   expect(aiAPI.translate).not.toHaveBeenCalled();
@@ -256,7 +288,7 @@ test.each(['server', 'offline'])('initial %s completion does not request materia
 test.each(['record', 'unmount'])('late TTS cannot play after %s', async action => {
   let resolve;
   aiAPI.tts.mockReturnValue(new Promise(r => { resolve = r; }));
-  const view = render(<Recall />);
+  const view = renderRecall();
   await screen.findByText(target);
   fireEvent.click(screen.getByTitle('试听'));
   if (action === 'record') start();
@@ -268,7 +300,7 @@ test.each(['record', 'unmount'])('late TTS cannot play after %s', async action =
 });
 
 test('unmount cancels pending recording', async () => {
-  const view = render(<Recall />);
+  const view = renderRecall();
   await screen.findByText(target);
   start();
   view.unmount();

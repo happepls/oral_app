@@ -70,7 +70,7 @@ export default function PhoneAuthForm({ idPrefix, onSuccess, registration = fals
   const sendCode = async () => {
     if (requestRef.current || busy || cooldown > 0) return;
     setError('');
-    if (!number) { setError(t('phone_invalid')); return; }
+    if (!number) { setError('phone_invalid'); return; }
     const controller = new AbortController();
     requestRef.current = controller;
     const timeout = setTimeout(() => controller.abort(), 20000);
@@ -89,7 +89,7 @@ export default function PhoneAuthForm({ idPrefix, onSuccess, registration = fals
       const seconds = Number.isFinite(err.retryAfter) && err.retryAfter > 0 ? err.retryAfter : 60;
       deadlinesRef.current.set(number, Date.now() + seconds * 1000);
       setCooldown(seconds);
-      setError(t(err.status === 429 ? 'phone_rate_limited' : 'phone_send_fail'));
+      setError(err.status === 429 ? 'phone_rate_limited' : 'phone_send_fail');
     } finally {
       clearTimeout(timeout);
       if (mountedRef.current && requestRef.current === controller) {
@@ -103,17 +103,17 @@ export default function PhoneAuthForm({ idPrefix, onSuccess, registration = fals
     event.preventDefault();
     if (submitRef.current || busy || sending) return;
     setError('');
-    if (!number) { setError(t('phone_invalid')); return; }
-    if (!/^\d{6}$/.test(code.trim())) { setError(t('phone_code_invalid')); return; }
+    if (!number) { setError('phone_invalid'); return; }
+    if (!/^\d{6}$/.test(code.trim())) { setError('phone_code_invalid'); return; }
     submitRef.current = true;
     setSubmitting(true);
     try {
       const result = await loginWithPhone(number, code.trim());
       if (!mountedRef.current) return;
       if (result.success) onSuccess(result.user);
-      else setError(t(result.status === 429 ? 'phone_rate_limited' : 'phone_login_fail'));
+      else setError(result.status === 429 ? 'phone_rate_limited' : 'phone_login_fail');
     } catch {
-      if (mountedRef.current) setError(t('phone_login_fail'));
+      if (mountedRef.current) setError('phone_login_fail');
     } finally {
       submitRef.current = false;
       if (mountedRef.current) setSubmitting(false);
@@ -121,13 +121,13 @@ export default function PhoneAuthForm({ idPrefix, onSuccess, registration = fals
   };
 
   return (
-    <form id={`${idPrefix}-panel-phone`} role="tabpanel" aria-labelledby={`${idPrefix}-tab-phone`} onSubmit={submit} className="space-y-4">
+    <form id={`${idPrefix}-panel-phone`} role="tabpanel" aria-labelledby={`${idPrefix}-tab-phone`} onSubmit={submit} noValidate className="space-y-4">
       {registration && <p className="text-sm text-slate-600 dark:text-slate-300">{t('phone_register_hint')}</p>}
-      {error && <div id={`${idPrefix}-phone-error`} role="alert" className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-xl text-sm">{error}</div>}
+      {error && <div id={`${idPrefix}-phone-error`} role="alert" className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-xl text-sm">{t(error)}</div>}
       <div>
         <label htmlFor={`${idPrefix}-phone`} className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">{t('phone_label')}</label>
         <div className="flex">
-          <CountryCodeSelect value={country} onChange={value => changeNumber(setCountry, value)} disabled={busy} t={t} />
+          <CountryCodeSelect value={country} onChange={value => changeNumber(setCountry, value)} disabled={busy} />
           <input id={`${idPrefix}-phone`} name="phone" type="tel" inputMode="tel" autoComplete="tel-national"
             value={phone} onChange={e => changeNumber(setPhone, e.target.value)} required disabled={busy} maxLength={32}
             aria-describedby={`${idPrefix}-phone-hint`} className={`${fieldClass} !rounded-l-none`} placeholder={t('phone_local_placeholder')} />

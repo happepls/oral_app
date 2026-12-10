@@ -1,4 +1,7 @@
+import { useTranslation } from 'react-i18next';
+
 export function HintBanner({ text, onSkip }) {
+  const { t } = useTranslation();
   return (
     <div style={{ margin: '0 14px 10px', display: 'flex', alignItems: 'center', gap: 10 }}>
       <div style={{
@@ -12,7 +15,7 @@ export function HintBanner({ text, onSkip }) {
           border: '1px solid var(--border-solid)', background: 'var(--card)',
           color: 'var(--foreground-secondary)', fontSize: 12, fontWeight: 600,
           cursor: 'pointer', fontFamily: 'inherit', flexShrink: 0,
-        }}>跳过 →</button>
+        }}>{t('conversation_ui.skip')}</button>
       )}
     </div>
   );

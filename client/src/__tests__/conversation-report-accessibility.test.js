@@ -20,7 +20,8 @@ import { PracticeReport } from '../components/PracticeReport';
 describe('Conversation practice report accessibility', () => {
   let appRoot;
 
-  beforeEach(() => {
+  beforeEach(async () => {
+    await i18n.changeLanguage('zh');
     appRoot = document.createElement('div');
     appRoot.id = 'root';
     document.body.appendChild(appRoot);

@@ -30,21 +30,14 @@ import { shouldUseProgressiveAudio, progressiveAudioSrc, nextProgressiveAttempt 
 import { cleanStreamingText, appendDelta, aiBubbleRenderState, stripAllMarkers, extractMagicSentence } from './streamingTextLogic';
 import { normalizeConnectionError, shouldShowConnectionError } from './connectionErrorLogic';
 import { calculateTaskProgress, isCompletedWindowEvaluation, isCurrentScoringMessage } from './conversationProgress';
+import { languageLabel } from '../constants/languages';
 import TaskProgressGuidance from '../components/TaskProgressGuidance';
 import { isCurrentTeachingState } from './conversationExpressions';
 import { subscribeGoalScenariosUpdates } from '../utils/goalScenarios';
 import { createPcmStreamScheduler, unpackPcmAudioPacket } from '../utils/pcmStreamScheduler';
 import { ResponseAudioRouter } from '../utils/responseAudioRouter';
 
-const MAGIC_TIPS = [
-  '点击消息气泡右侧的喇叭图标，可重听 AI 的示范发音。',
-  '跟读时保持和 AI 相同的语速和停顿，节奏感是流利度的关键。',
-  '背诵时先回想句子结构，再补充词汇细节，效果更好。',
-  '遇到长句，可拆成 2-3 个短片段分别练习，再连起来说。',
-  '重复 3-5 次才能真正记住一个句型，不用担心次数多。',
-  '闭眼想象句子的画面，有助于将语言与情景绑定记忆。',
-  '说出来的速度不需要追求完美，意思准确是第一步。',
-];
+const MAGIC_TIP_COUNT = 7;
 
 // Default scenario templates — hoisted to module scope so the (large) object
 // is allocated once at module load instead of being recreated on every render.
@@ -237,6 +230,7 @@ function DailyQAPassModal({ onClose, onReturn, isBonus }) {
 }
 
 function ScorePopup({ scores, delta, onClose }) {
+  const { t } = useTranslation();
   const scoreValue = (...keys) => {
     const value = keys.map(key => scores?.[key]).find(candidate => candidate != null);
     const numeric = Number(value);
@@ -252,23 +246,23 @@ function ScorePopup({ scores, delta, onClose }) {
   const circumference = 2 * Math.PI * 45;
   const offset = circumference * (1 - Math.min(overall, 100) / 100);
   const dims = [
-    { label: '流利度', val: Math.round(fluency * 10) },
-    { label: '语法',   val: Math.round(grammar * 10) },
-    { label: '词汇',   val: Math.round(vocabulary * 10) },
-    { label: '话题',   val: Math.round(relevance * 10) },
+    { label: t('conversation_ui.fluency'), val: Math.round(fluency * 10) },
+    { label: t('conversation_ui.grammar'),   val: Math.round(grammar * 10) },
+    { label: t('conversation_ui.vocabulary'),   val: Math.round(vocabulary * 10) },
+    { label: t('conversation_ui.relevance'),   val: Math.round(relevance * 10) },
   ];
   return (
     <AccessibleDialog
-      title={`本轮评估，增加 ${delta} 熟练度`}
-      description="查看本轮口语练习的四项评分"
+      title={t('conversation_ui.round_title', { delta })}
+      description={t('conversation_ui.round_description')}
       onClose={onClose}
-      closeLabel="关闭本轮评估"
+      closeLabel={t('conversation_ui.round_close')}
       showCloseButton={false}
       panelClassName="app-modal-boundary !w-[min(90vw,340px)] !rounded-[29px] !bg-slate-800 !text-white"
       zIndex={260}
     >
       <div style={{ padding:32, textAlign:'center' }}>
-        <h2 style={{ color:'#F8FAFC', marginBottom:24, fontSize:18, fontWeight:700 }}>本轮评估 +{delta} 熟练度 🎉</h2>
+        <h2 style={{ color:'#F8FAFC', marginBottom:24, fontSize:18, fontWeight:700 }}>{t('conversation_ui.round_title', { delta })} 🎉</h2>
         <div style={{ width:120, height:120, margin:'0 auto 24px', position:'relative' }}>
           <svg viewBox="0 0 100 100" style={{ transform:'rotate(-90deg)', width:'100%', height:'100%' }}>
             <circle cx="50" cy="50" r="45" fill="none" stroke="#334155" strokeWidth="8"/>
@@ -288,7 +282,7 @@ function ScorePopup({ scores, delta, onClose }) {
               <span style={{ width:40, fontSize:12, color:'#94A3B8', flexShrink:0 }}>{label}</span>
               <div
                 role="progressbar"
-                aria-label={`${label}评分`}
+                aria-label={t('report_ui.skill_score', { name: label })}
                 aria-valuemin={0}
                 aria-valuemax={100}
                 aria-valuenow={val}
@@ -306,7 +300,7 @@ function ScorePopup({ scores, delta, onClose }) {
                 style={{ width:'100%', padding:'12px', borderRadius:20,
                          background:'#637FF1', color:'#fff', border:'none',
                          fontWeight:600, cursor:'pointer', fontSize:14 }}>
-          继续练习
+          {t('conversation_ui.continue')}
         </button>
       </div>
     </AccessibleDialog>
@@ -314,6 +308,7 @@ function ScorePopup({ scores, delta, onClose }) {
 }
 
 function TaskCompletionSheet({ taskReadyToComplete, tasks, completedTasks, onConfirm, onContinue, canConfirm = true }) {
+  const { t } = useTranslation();
   const completedTitle = taskReadyToComplete?.task_title || '';
   const taskList = tasks || [];
   const totalCount = taskList.length || (completedTasks?.size || 0) + 1;
@@ -337,10 +332,10 @@ function TaskCompletionSheet({ taskReadyToComplete, tasks, completedTasks, onCon
 
   return (
     <AccessibleDialog
-      title="当前子任务已达标"
-      description={nextTitle ? `即将切换到下一个任务：${nextTitle}` : '可以完成当前任务或继续深入练习'}
+      title={t('conversation_ui.task_reached')}
+      description={nextTitle ? t('conversation_ui.switching_to', { task: nextTitle }) : t('conversation_ui.complete_or_continue')}
       onClose={onContinue}
-      closeLabel="关闭任务完成提示"
+      closeLabel={t('conversation_ui.task_close')}
       placement="bottom"
       showCloseButton={false}
       overlayClassName="!p-0 sm:!p-4"
@@ -373,7 +368,7 @@ function TaskCompletionSheet({ taskReadyToComplete, tasks, completedTasks, onCon
             display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 20, flexShrink: 0,
           }}>✅</div>
           <div style={{ flex: 1, minWidth: 0 }}>
-            <div style={{ fontSize: 12, opacity: 0.8, marginBottom: 2 }}>任务完成</div>
+            <div style={{ fontSize: 12, opacity: 0.8, marginBottom: 2 }}>{t('conversation_ui.task_done')}</div>
             <div style={{ fontSize: 15, fontWeight: 600, lineHeight: 1.45, overflowWrap: 'anywhere' }}>
               {completedTitle}
             </div>
@@ -392,7 +387,7 @@ function TaskCompletionSheet({ taskReadyToComplete, tasks, completedTasks, onCon
               display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: 20, flexShrink: 0,
             }}>🎯</div>
             <div style={{ flex: 1, minWidth: 0 }}>
-              <div style={{ fontSize: 12, opacity: 0.7, marginBottom: 2 }}>下一个任务</div>
+              <div style={{ fontSize: 12, opacity: 0.7, marginBottom: 2 }}>{t('conversation_ui.next_task')}</div>
               <div style={{ fontSize: 15, fontWeight: 600, lineHeight: 1.45, overflowWrap: 'anywhere' }}>
                 {nextTitle}
               </div>
@@ -415,11 +410,11 @@ function TaskCompletionSheet({ taskReadyToComplete, tasks, completedTasks, onCon
             }}
           >
             <span>🚀</span>
-            <span>{canConfirm ? (nextTitle ? '切换下一个任务' : '完成当前任务') : '连接已断开，请先重连'}</span>
+            <span>{t(canConfirm ? (nextTitle ? 'conversation_ui.switch_task' : 'conversation_ui.finish_task') : 'conversation_ui.reconnect_first')}</span>
           </button>
           {!canConfirm && (
             <p id="task-completion-connection-note" role="status" style={{ margin: '-2px 0 2px', textAlign: 'center', fontSize: 12, color: 'rgba(255,255,255,0.9)' }}>
-              当前进度仍会保留，连接恢复后即可切换。
+              {t('conversation_ui.progress_preserved')}
             </p>
           )}
           <button
@@ -431,7 +426,7 @@ function TaskCompletionSheet({ taskReadyToComplete, tasks, completedTasks, onCon
               fontWeight: 600, fontSize: 15, cursor: 'pointer',
             }}
           >
-            继续深入当前任务
+            {t('conversation_ui.keep_task')}
           </button>
         </div>
       </motion.div>
@@ -448,7 +443,7 @@ function Conversation() {
     routerNavigate(destination, options);
   }, [routerNavigate]);
   const location = useLocation();
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { user, token, loading } = useAuth(); // Added loading state
   const scenarioEmoji = location.state?.emoji;
 
@@ -552,7 +547,7 @@ function Conversation() {
     if (attempts >= MAX_RECONNECT_ATTEMPTS) {
       isRestoringSessionRef.current = false;
       setIsRestoringSession(false);
-      setWebSocketError(t('ws_retry_exhausted'));
+      setWebSocketError('ws_retry_exhausted');
       return;
     }
     reconnectAttemptsRef.current = attempts + 1;
@@ -568,7 +563,7 @@ function Conversation() {
         connectWebSocketRef.current?.(activeSessionId);
       }
     }, Math.min(1000 * Math.pow(2, attempts), 10000));
-  }, [t]);
+  }, []);
 
   // Default scenario templates are hoisted to module scope (see DEFAULT_SCENARIOS above).
 
@@ -871,7 +866,7 @@ function Conversation() {
   useEffect(() => {
     if (currentPhase !== 'magic_repetition' || magicCardState !== 'waiting') return;
     const timer = setInterval(() => {
-      setTipIndex(prev => (prev + 1) % MAGIC_TIPS.length);
+      setTipIndex(prev => (prev + 1) % MAGIC_TIP_COUNT);
     }, 9000);
     return () => clearInterval(timer);
   }, [currentPhase, magicCardState]);
@@ -1425,7 +1420,7 @@ function Conversation() {
     if (phaseResetFailed) {
       isRestoringSessionRef.current = false;
       setIsRestoringSession(false);
-      setWebSocketError(t('scene_reset_partial'));
+      setWebSocketError('scene_reset_partial');
       localStorage.removeItem(_lsScenarioKey('task_progress_', scenarioTitle));
       return;
     }
@@ -1763,7 +1758,7 @@ function Conversation() {
 
                            // Show toast for newly completed task
                            const completedTask = activeScenario.tasks.find(t => t.status === 'completed' && !newCompleted.has(t.text));
-                           if (completedTask) { setMessages(prev => [...prev, { type: 'system', content: `✅ 完成任务：${completedTask.text}` }]); }
+                           if (completedTask) { setMessages(prev => [...prev, { type: 'system', translationKey: 'conversation_ui.task_completed', translationOptions: { task: completedTask.text } }]); }
                        }
                    }
                }).catch(err => console.error('Failed to sync tasks:', err));
@@ -1788,7 +1783,7 @@ function Conversation() {
                setIsRestoringSession(false);
                wsRejectedRef.current = true;
                setWsRejected(true);
-               setWebSocketError(data.payload?.reason || 'AI 服务拒绝连接');
+               setWebSocketError('ws_error_rejected');
              }
              setTimeout(() => {
                if (
@@ -2156,10 +2151,7 @@ function Conversation() {
            const errMsg = data.message || data.payload?.message || data.payload?.error || data.payload || '';
            const retryable = data.payload?.retryable !== false;
            console.error('Server Error:', errMsg);
-           const errText = normalizeConnectionError(
-             errMsg,
-             t('ws_error_generic', '连接异常，请稍后重试')
-           );
+           const errText = normalizeConnectionError(errMsg, '');
            // An explicit server-side error before any usable session means the
            // connection is being rejected (e.g. Invalid scenario after a goal
            // switch). Surface a readable reason instead of an endless
@@ -2174,8 +2166,8 @@ function Conversation() {
            }
            setWebSocketError(
              isRejection
-               ? t('ws_error_invalid_scenario', '场景无效，请返回重新选择场景')
-               : (errText || t('ws_error_rejected', '无法开始本次对话，请返回重新选择场景'))
+               ? 'ws_error_invalid_scenario'
+               : 'conversation_ui.connection_error'
            );
            break;
         }
@@ -2335,15 +2327,10 @@ function Conversation() {
            setTaskCompletionPending(false);
            setTaskReadyToComplete(null);
            if (taskPayload.task_title) {
-               // 构建提示消息，包含下一个任务预告
-               let completionMessage = `✅ 任务完成：${taskPayload.task_title}`;
-               if (taskPayload.next_task) {
-                   completionMessage += ` | 下个任务：${taskPayload.next_task}`;
-               }
-               
                setMessages(prev => [...prev, {
                    type: 'system',
-                   content: completionMessage,
+                   translationKey: taskPayload.next_task ? 'conversation_ui.task_completed_next' : 'conversation_ui.task_completed',
+                   translationOptions: { task: taskPayload.task_title, next: taskPayload.next_task },
                    isFinal: true
                }]);
                // Update completed tasks
@@ -2426,7 +2413,7 @@ function Conversation() {
            }
            if (phase) {
                setCurrentPhase(phase);
-               setTipIndex(Math.floor(Math.random() * MAGIC_TIPS.length));
+               setTipIndex(Math.floor(Math.random() * MAGIC_TIP_COUNT));
            }
            if (phase === 'magic_repetition') {
                setMagicCardState('waiting');
@@ -2472,7 +2459,7 @@ function Conversation() {
            setMagicCardCovered(true);
            setMagicCardState('reciting');
            setShowSkipButton(false);
-           setTipIndex(Math.floor(Math.random() * MAGIC_TIPS.length));
+           setTipIndex(Math.floor(Math.random() * MAGIC_TIP_COUNT));
            console.log('🎭 Magic Pass First — card covered, memory mode');
            break;
         }
@@ -2489,7 +2476,7 @@ function Conversation() {
            setMagicCardState('passed');
            setMagicCardCovered(false);
            setShowSkipButton(false);
-           setTipIndex(Math.floor(Math.random() * MAGIC_TIPS.length));
+           setTipIndex(Math.floor(Math.random() * MAGIC_TIP_COUNT));
            setTimeout(() => {
                setMagicCardState('waiting');
            }, 1800);
@@ -2543,9 +2530,8 @@ function Conversation() {
            break;
         case 'language_gate_warning': {
            const payload = data.payload || {};
-           const msg = payload.message || `请用 ${payload.target_language || '目标语言'} 回答。`;
            console.warn('[DAILY_QA] language gate warning:', payload);
-           setLanguageGateWarning({ message: msg, target: payload.target_language || '' });
+           setLanguageGateWarning({ target: payload.target_language || '' });
            break;
         }
         case 'daily_qa_ready':
@@ -2584,7 +2570,7 @@ function Conversation() {
            setTaskCompletionPending(false);
            setMessages(prev => [...prev, {
              type: 'system',
-             content: data.payload?.message || '任务切换失败，请重试',
+             translationKey: 'conversation_ui.switch_failed',
              isFinal: true,
            }]);
            break;
@@ -2745,7 +2731,7 @@ function Conversation() {
     } catch (error) {
       if (error.name === 'AbortError' || signal?.aborted || attemptId !== connectionAttemptRef.current) return;
       console.error('Failed to create realtime ticket:', error);
-      setWebSocketError(t('ws_ticket_failed'));
+      setWebSocketError('ws_ticket_failed');
       if ([401, 403].includes(error.status)) {
         wsRejectedRef.current = true;
         setWsRejected(true);
@@ -2851,7 +2837,7 @@ function Conversation() {
         try {
           const data = JSON.parse(event.data);
           if (data.type === 'error' && data.payload?.code === 'input_submission_pending') {
-            setAudioInputError('录音提交状态待确认，请先查看历史；也可放弃本次录音后重新录制。');
+            setAudioInputError('conversation_ui.audio_pending');
             setIsWaitingForAIResponse(false);
             return;
           }
@@ -2859,7 +2845,7 @@ function Conversation() {
             audioInputUploadRef.current.cancel();
             recorderRef.current?.cancelRecording();
             setIsWaitingForAIResponse(false);
-            setAudioInputError('练习任务已更新，请重新录音。');
+            setAudioInputError('conversation_ui.audio_task_changed');
             return;
           }
           if (data.type === 'user_audio_received') {
@@ -2885,7 +2871,7 @@ function Conversation() {
     socketRef.current.addEventListener('error', (error) => {
         if (socketRef.current !== activeSocket || attemptId !== connectionAttemptRef.current) return;
         console.error('WebSocket Error (Optimized):', error);
-        setWebSocketError('连接异常');
+        setWebSocketError('conversation_ui.connection_error');
         setIsConnected(false);
     });
 
@@ -2925,13 +2911,13 @@ function Conversation() {
                 // still empty so we never overwrite the more specific server reason.
                 wsRejectedRef.current = true;
                 setWsRejected(true);
-                setWebSocketError(prev => prev || t('ws_error_rejected', '无法开始本次对话，请返回重新选择场景'));
+                setWebSocketError(prev => prev || 'ws_error_rejected');
             } else if (!isCleanClose && !manualDisconnect && attempts < MAX_RECONNECT_ATTEMPTS) {
-                setWebSocketError(`连接已关闭 (${event.code})`);
+                setWebSocketError({ key: 'conversation_ui.connection_closed', code: event.code });
             } else if (attempts >= MAX_RECONNECT_ATTEMPTS) {
                 isRestoringSessionRef.current = false;
                 setIsRestoringSession(false);
-                setWebSocketError(t('ws_retry_exhausted'));
+                setWebSocketError('ws_retry_exhausted');
             }
             return;
         }
@@ -2949,14 +2935,14 @@ function Conversation() {
 
     socketRef.current.addEventListener('reconnect', (data) => {
       console.log('WebSocket reconnecting:', data);
-      setWebSocketError('重新连接中...');
+      setWebSocketError('conversation_ui.reconnecting');
     });
 
     // Start the connection AFTER all event listeners are registered
     socketRef.current.connect().catch(err => {
       if (socketRef.current !== activeSocket || attemptId !== connectionAttemptRef.current) return;
       console.error('WebSocket connection failed:', err);
-      setWebSocketError('连接失败，请刷新页面重试');
+      setWebSocketError('conversation_ui.connection_failed');
       scheduleReconnect(effectiveSessionId);
     });
 
@@ -3372,7 +3358,7 @@ function Conversation() {
     const wsReadyState = socketRef.current?.getReadyState?.() || socketRef.current?.readyState;
     if (!isConnected || wsReadyState !== WebSocket.OPEN) {
         console.error('❌ Cannot start recording: WebSocket not connected, state:', wsReadyState);
-        alert('AI 导师尚未连接，请稍后再试');
+        alert(t('conversation_ui.tutor_disconnected'));
         return;
     }
     setIsUserRecording(true);
@@ -3600,7 +3586,7 @@ function Conversation() {
           <div className="w-full overflow-hidden" style={{ height: '180px' }}>
             <img
               src={sceneImageUrl}
-              alt="scene"
+              alt=""
               className="w-full h-full object-cover"
             />
           </div>
@@ -3696,7 +3682,7 @@ function Conversation() {
           （场景数 ×3），文案明确用「任务」。阈值仍为完成 3 场景（=9 任务）的软上限提示。 */}
       {dailyScenariosUsed >= 3 && !isDailyQAMode && (
         <div className="flex items-center justify-center px-4 py-1.5 bg-emerald-900/30 text-emerald-300 text-xs">
-          🎉 今天已完成 {dailyScenariosUsed * 3} 个任务（{dailyScenariosUsed} 个场景），状态很棒！想继续可以接着练
+          🎉 {t('conversation_ui.daily_encouragement', { tasks: dailyScenariosUsed * 3, scenarios: dailyScenariosUsed })}
         </div>
       )}
 
@@ -3729,7 +3715,7 @@ function Conversation() {
                       onClick={() => setShowReferenceAnswer(!showReferenceAnswer)}
                       className="text-xs font-medium"
                       style={{ color: '#6366F1', background: 'none', border: 'none', cursor: 'pointer', padding: 0 }}>
-                      {showReferenceAnswer ? '隐藏参考答案 ▲' : '查看参考答案 ▼'}
+                      {showReferenceAnswer ? t('conversation_ui.hide_reference') : t('conversation_ui.show_reference')}
                     </button>
                     {showReferenceAnswer && (
                       <p className="mt-1 text-xs italic rounded-lg px-3 py-2"
@@ -3748,7 +3734,7 @@ function Conversation() {
       {/* Mission Tasks Dropdown Bar — only visible in scene_theater phase (not in daily_qa mode) */}
       {!isDailyQAMode && currentPhase === 'scene_theater' && (tasks.length > 0 || tasksLoading) && (
         <nav
-          aria-label="场景任务进度"
+          aria-label={t('conversation_ui.scenario_progress')}
           className={`z-10 bg-[#4055B5] border-b border-indigo-300/30 transition-all duration-700 shrink-0 relative ${!showTasks && taskBarFaded ? 'opacity-50' : 'opacity-100'}`}
           onMouseEnter={() => {
             if (!showTasks && taskBarFaded) {
@@ -3779,7 +3765,7 @@ function Conversation() {
             <div className="flex items-center justify-between px-5 py-3">
               <div className="flex items-center gap-3">
                 <span className="text-base font-bold text-white">
-                  任务 ({completedTasks.size}/{tasks.length} 完成)
+                  {t('conversation_ui.task_count', { completed: completedTasks.size, total: tasks.length })}
                 </span>
               </div>
               <span aria-hidden="true" className="material-symbols-outlined text-white text-base">
@@ -3789,7 +3775,7 @@ function Conversation() {
             {/* Overall progress bar — always visible in header */}
             <div
               role="progressbar"
-              aria-label="当前子任务进度"
+              aria-label={t('conversation_ui.subtask_progress')}
               aria-valuemin={0}
               aria-valuemax={100}
               aria-valuenow={Math.round(currentTaskProgress)}
@@ -3803,7 +3789,7 @@ function Conversation() {
           </button>
 
           {showTasks && (
-            <ul id="conversation-task-list" aria-label="场景子任务" className="bg-[#4055B5] px-5 pb-4 pt-2 space-y-3 border-t border-indigo-300/30">
+            <ul id="conversation-task-list" aria-label={t('conversation_ui.subtasks')} className="bg-[#4055B5] px-5 pb-4 pt-2 space-y-3 border-t border-indigo-300/30">
               {tasksLoading ? (
                 <li className="text-xs text-white/80 py-1">{t('conversation_tasks_loading', '任务加载中…')}</li>
               ) : (() => {
@@ -3866,7 +3852,7 @@ function Conversation() {
         <button
           onClick={playSelectedText}
           disabled={isSynthesizing}
-          aria-label={isSynthesizing ? '正在生成选中文本的语音' : selectedSpeechError ? t('speech_retry') : '播放选中文本'}
+          aria-label={t(isSynthesizing ? 'conversation_ui.selected_audio_loading' : selectedSpeechError ? 'speech_retry' : 'conversation_ui.selected_audio_play')}
           className="fixed z-50 p-2 bg-primary text-white rounded-full shadow-lg transform -translate-x-1/2 flex items-center justify-center animate-in fade-in zoom-in duration-200"
           style={{ left: selection.x, top: selection.y }}
         >
@@ -3905,8 +3891,8 @@ function Conversation() {
                       <span className="text-xl">✅</span>
                     </div>
                     <div>
-                      <p className="font-semibold text-emerald-700">通过！</p>
-                      <p className="text-sm text-emerald-600/70">继续下一个句子</p>
+                      <p className="font-semibold text-emerald-700">{t('conversation_ui.passed')}</p>
+                      <p className="text-sm text-emerald-600/70">{t('conversation_ui.next_sentence')}</p>
                     </div>
                   </div>
                 ) : magicCardCovered && !isPeeking ? (
@@ -3916,12 +3902,12 @@ function Conversation() {
                       <span className="text-lg">🧠</span>
                     </div>
                     <div className="flex-1">
-                      <p className="font-semibold text-gray-900 mb-2">从记忆复述</p>
+                      <p className="font-semibold text-gray-900 mb-2">{t('recall.recite_title')}</p>
                       <div className="space-y-2">
                         <div className="h-3 rounded-full bg-indigo-100 animate-pulse w-full" />
                         <div className="h-3 rounded-full bg-indigo-100 animate-pulse w-4/5" />
                       </div>
-                      <p className="text-xs text-gray-400 mt-3">💡 按住卡片可偷看</p>
+                      <p className="text-xs text-gray-400 mt-3">{t('conversation_ui.peek_hint')}</p>
                     </div>
                   </div>
                 ) : magicCardCovered && isPeeking ? (
@@ -3931,11 +3917,11 @@ function Conversation() {
                       <span className="text-lg">👀</span>
                     </div>
                     <div className="flex-1">
-                      <p className="font-semibold text-indigo-600 mb-1.5 text-sm">偷看模式</p>
+                      <p className="font-semibold text-indigo-600 mb-1.5 text-sm">{t('recall.peeking')}</p>
                       <p className="text-gray-700 leading-relaxed text-[15px]">
-                        {currentMagicSentence || <span className="text-slate-400 italic">AI 正在准备...</span>}
+                        {currentMagicSentence || <span className="text-slate-400 italic">{t('conversation_ui.ai_preparing')}</span>}
                       </p>
-                      <p className="text-xs text-gray-400 mt-2">松开后隐藏</p>
+                      <p className="text-xs text-gray-400 mt-2">{t('recall.release_peek')}</p>
                     </div>
                   </div>
                 ) : (
@@ -3946,18 +3932,18 @@ function Conversation() {
                         <span className="text-lg">📝</span>
                       </div>
                       <div className="flex-1">
-                        <h3 className="font-semibold text-gray-900 mb-1.5">台词卡</h3>
+                        <h3 className="font-semibold text-gray-900 mb-1.5">{t('recall.cue_card')}</h3>
                         <p className="text-gray-700 leading-relaxed text-[15px]">
-                          {currentMagicSentence || <span className="text-slate-400 italic">AI 正在准备台词...</span>}
+                          {currentMagicSentence || <span className="text-slate-400 italic">{t('conversation_ui.ai_preparing_sentence')}</span>}
                         </p>
                       </div>
                     </div>
                     <div className="flex items-center gap-2 text-xs text-gray-500">
                       <span className="px-2 py-0.5 rounded-full" style={{ backgroundColor: '#637FF115', color: '#637FF1' }}>
-                        {currentScenarioTitle || '魔法重复'}
+                        {currentScenarioTitle || t('conversation_ui.magic')}
                       </span>
                       <span>•</span>
-                      <span>跟读练习</span>
+                      <span>{t('recall.read_title')}</span>
                     </div>
                   </div>
                 )}
@@ -3970,7 +3956,7 @@ function Conversation() {
                 <div className="flex-1 px-3 py-2 rounded-xl bg-amber-50 border border-amber-100 flex items-start gap-2">
                   <span className="text-yellow-500 text-xs mt-0.5 shrink-0">💡</span>
                   <p key={tipIndex} className="text-xs text-amber-700/80 leading-relaxed">
-                    {MAGIC_TIPS[tipIndex]}
+                    {t(`conversation_ui.tip_${tipIndex}`)}
                   </p>
                 </div>
                 <button
@@ -3981,9 +3967,9 @@ function Conversation() {
                     }
                   }}
                   className="shrink-0 px-3 py-2 rounded-xl text-xs text-gray-500 hover:text-gray-700 border border-gray-200 hover:border-gray-300 bg-white hover:bg-gray-50 transition-all"
-                  title="跳过当前句子"
+                  title={t('conversation_ui.skip_sentence')}
                 >
-                  跳过 →
+                  {t('conversation_ui.skip')}
                 </button>
               </div>
             )}
@@ -4009,7 +3995,7 @@ function Conversation() {
               return (
                 <div key={index} className="flex justify-center my-4">
                   <span className="text-xs text-slate-500 bg-slate-100 dark:bg-slate-800 px-3 py-1 rounded-full shadow-sm">
-                    {msg.content}
+                    {msg.translationKey ? t(msg.translationKey, msg.translationOptions) : msg.content}
                   </span>
                 </div>
               );
@@ -4068,7 +4054,7 @@ function Conversation() {
       {/* CC Immersive Overlay */}
       {ccMode && (
         <section
-          aria-label="CC 沉浸模式"
+          aria-label={t('conversation_ui.cc_mode')}
           style={{
           position: 'absolute', inset: '56px 0 120px 0',
           display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center',
@@ -4078,7 +4064,7 @@ function Conversation() {
         >
           <button
             onClick={() => setCcMode(false)}
-            aria-label="退出 CC 沉浸模式"
+            aria-label={t('conversation_ui.cc_exit')}
             className="min-h-11 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/60"
             style={{
             position: 'absolute', top: 10, right: 14, zIndex: 1,
@@ -4086,7 +4072,7 @@ function Conversation() {
             borderRadius: 20, padding: '5px 12px', fontSize: 11, fontWeight: 600,
             color: 'var(--foreground-muted)', cursor: 'pointer', fontFamily: 'inherit',
             }}
-          >退出 CC <span aria-hidden="true">×</span></button>
+          >{t('conversation_ui.cc_exit_short')} <span aria-hidden="true">×</span></button>
 
           {/* 当前子任务进度（CC 浮层会盖住主视图任务面板，这里补一个紧凑进度指示） */}
           {!isRecallMode && !isDailyQAMode && (
@@ -4095,11 +4081,11 @@ function Conversation() {
               display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 6,
             }}>
               <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--foreground-muted)' }}>
-                子任务 {Math.min(theaterCompletedTasks.size + 1, Math.max(tasks.length, 1))}/{Math.max(tasks.length, 1)}
+                {t('conversation_ui.subtask_count', { current: Math.min(theaterCompletedTasks.size + 1, Math.max(tasks.length, 1)), total: Math.max(tasks.length, 1) })}
               </span>
               <div
                 role="progressbar"
-                aria-label="CC 当前子任务进度"
+                aria-label={t('conversation_ui.cc_progress')}
                 aria-valuemin={0}
                 aria-valuemax={100}
                 aria-valuenow={Math.round(currentTaskProgress)}
@@ -4163,7 +4149,7 @@ function Conversation() {
                       onStart={handleRecordingStart}
                       canStart={() => {
                         if (!audioInputUploadRef.current.pending) return true;
-                        setAudioInputError('上一段录音仍在提交，请等待确认，或放弃本次录音后重新录制。');
+                        setAudioInputError('conversation_ui.audio_uploading');
                         return false;
                       }}
                       onStop={handleRecordingStop}
@@ -4178,7 +4164,7 @@ function Conversation() {
                 <button
                   data-tour="cc-mode"
                   onClick={() => setCcMode(value => !value)}
-                  aria-label={ccMode ? '退出 CC 沉浸模式' : '进入 CC 沉浸模式'}
+                  aria-label={t(ccMode ? 'conversation_ui.cc_exit' : 'conversation_ui.cc_enter')}
                   aria-pressed={ccMode}
                   className={`${isUserRecording ? 'hidden sm:flex' : 'flex'} flex-shrink-0 w-12 h-12 rounded-xl items-center justify-center transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50`}
                   style={{
@@ -4187,7 +4173,7 @@ function Conversation() {
                     color: ccMode ? 'var(--primary-dark)' : 'var(--foreground-muted)',
                     fontSize: 13, fontWeight: 700,
                   }}
-                  title={ccMode ? '退出沉浸模式' : '进入沉浸模式'}
+                  title={t(ccMode ? 'conversation_ui.cc_exit' : 'conversation_ui.cc_enter')}
                 >CC</button>
 
                 {/* Restart Practice Button - Icon only */}
@@ -4195,14 +4181,14 @@ function Conversation() {
                     <button
                       onClick={() => {
                         // 二次确认：重置会清空当前对话与进度，不可撤销，防误触
-                        if (window.confirm('确定重新练习？当前对话进度将被清空，且无法恢复。')) {
+                        if (window.confirm(t('conversation_ui.restart_confirm'))) {
                           handleRetryCurrentScenario({ keepHistory: false, resetProgress: true });
                         }
                       }}
                       disabled={isResettingScenario}
                       className={`${isUserRecording ? 'hidden sm:flex' : 'flex'} flex-shrink-0 w-12 h-12 bg-amber-100 dark:bg-amber-900/30 hover:bg-amber-200 dark:hover:bg-amber-900/50 text-amber-700 dark:text-amber-300 rounded-xl items-center justify-center transition border border-amber-200 dark:border-amber-700`}
-                      aria-label="重新练习当前场景"
-                      title="重新练习"
+                      aria-label={t('conversation_ui.restart_scenario')}
+                      title={t('conversation_ui.restart')}
                     >
                       <span className="material-symbols-outlined" aria-hidden="true">replay</span>
                     </button>
@@ -4211,19 +4197,19 @@ function Conversation() {
 
             {audioInputError && (
               <div role="alert" className="w-full max-w-md text-sm text-red-600">
-                <p>{audioInputError}</p>
+                <p>{t(audioInputError)}</p>
                 <button className="underline" onClick={() => {
                   audioInputUploadRef.current.cancel();
                   setAudioInputError('');
                   setIsWaitingForAIResponse(false);
-                }}>放弃本次录音</button>
+                }}>{t('conversation_ui.discard_recording')}</button>
               </div>
             )}
             {/* WebSocket Error Display with Retry / Back exit */}
             {shouldShowConnectionError(webSocketError, isConnected, wsRejected) && (
                 <div className="flex items-center gap-3 w-full max-w-md">
                     <p className="text-xs text-red-500 bg-red-50 dark:bg-red-900/20 px-3 py-1.5 rounded-full flex-1">
-                        {webSocketError}
+                        {typeof webSocketError === 'string' ? t(webSocketError) : t(webSocketError.key, { code: webSocketError.code })}
                     </p>
 
                     {wsRejected ? (
@@ -4243,7 +4229,7 @@ function Conversation() {
                             className="px-3 py-1.5 bg-red-100 dark:bg-red-900/30 text-red-700 dark:text-red-300 rounded-lg text-xs font-medium flex items-center gap-1 hover:bg-red-200 dark:hover:bg-red-900/50 transition animate-pulse"
                         >
                             <span className="material-symbols-outlined text-sm">refresh</span>
-                            <span>重试</span>
+                            <span>{t('qa_ui.retry')}</span>
                         </button>
                     )}
                 </div>
@@ -4361,10 +4347,10 @@ function Conversation() {
             role="alert"
           >
             <span style={{ fontSize: 20, lineHeight: 1 }}>⚠️</span>
-            <span style={{ flex: 1, lineHeight: 1.45 }}>{languageGateWarning.message}</span>
+            <span style={{ flex: 1, lineHeight: 1.45 }}>{t('conversation_ui.target_language_required', { language: languageLabel(languageGateWarning.target, i18n.resolvedLanguage) || t('conversation_ui.target_language') })}</span>
             <button
               onClick={() => setLanguageGateWarning(null)}
-              aria-label="关闭提示"
+              aria-label={t('conversation_ui.close_warning')}
               style={{
                 background: 'rgba(255,255,255,0.2)', border: 'none', color: '#fff',
                 width: 22, height: 22, borderRadius: 11, cursor: 'pointer',

@@ -37,6 +37,7 @@ jest.mock('react-i18next', () => ({
       login_method_label: 'Login method',
       login_submit: 'Log in',
       login_invalid_credentials: 'Invalid credentials',
+      auth_email_invalid: 'Enter a valid email address.',
       phone_label: 'Phone number',
       phone_hint: 'Enter your local number',
       phone_code_label: 'SMS code',
@@ -47,11 +48,9 @@ jest.mock('react-i18next', () => ({
   }),
 }));
 
-jest.mock('@react-oauth/google', () => ({
-  GoogleLogin: ({ locale, width }) => (
-    <div data-testid="google-login" data-locale={locale} data-width={width} />
-  ),
-}));
+jest.mock('../components/GoogleSignInButton', () => ({ locale, width }) => (
+  <div data-testid="google-login" data-locale={locale} data-width={width} />
+));
 
 jest.mock('../components/LanguageSwitcher', () => () => <select aria-label="Language" />);
 jest.mock('../components/CountryCodeSelect', () => ({
@@ -115,5 +114,17 @@ describe('Login accessibility and responsive contracts', () => {
       expect(screen.getByLabelText('Email address')).toHaveAttribute('aria-invalid', 'true');
       expect(screen.getByLabelText('Password')).toHaveAttribute('aria-describedby', 'login-error');
     });
+  });
+
+  test('shows an app-localized invalid email message before requesting login', () => {
+    render(<Login />);
+
+    const email = screen.getByLabelText('Email address');
+    fireEvent.change(email, { target: { value: 'invalid-address' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Log in' }));
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Enter a valid email address.');
+    expect(email).toHaveFocus();
+    expect(mockLogin).not.toHaveBeenCalled();
   });
 });

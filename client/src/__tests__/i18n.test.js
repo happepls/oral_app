@@ -4,7 +4,7 @@
  */
 
 import i18n from '../i18n/index.js';
-import { SUPPORTED_LANGS } from '../i18n/index.js';
+import { getInitialLanguage, SUPPORTED_LANGS } from '../i18n/index.js';
 import zh from '../i18n/locales/zh.json';
 import en from '../i18n/locales/en.json';
 import ja from '../i18n/locales/ja.json';
@@ -19,6 +19,12 @@ import ru from '../i18n/locales/ru.json';
 // every consistency check below. Adding a language? Add it here (and to
 // SUPPORTED_LANGS) and the consistency/non-empty tests cover it automatically.
 const LOCALES = { zh, en, ja, es, fr, ko, de, pt, ru };
+const flatten = (resource, path = '') => Object.fromEntries(Object.entries(resource).flatMap(([key, value]) => (
+  typeof value === 'object' && value !== null
+    ? Object.entries(flatten(value, `${path}${key}.`))
+    : [[`${path}${key}`, value]]
+)));
+const placeholders = text => [...text.matchAll(/{{\s*([^}]+?)\s*}}/g)].map(match => match[1]).sort();
 
 describe('i18n Configuration', () => {
   beforeEach(() => {
@@ -59,14 +65,9 @@ describe('i18n Configuration', () => {
   });
 
   test('should maintain consistency between all language files', () => {
-    // ROOT-CAUSE GUARD: every supported locale must have EXACTLY the same key
-    // set as en.json (the source of truth). Previously this only compared
-    // zh vs en, which let 77 keys go missing in 7 other locales undetected
-    // (fallbackLng:'en' masked the gap at runtime). Loop over all locales so
-    // any future missing/extra key fails CI immediately.
-    const enKeys = Object.keys(en).sort();
+    const enKeys = Object.keys(flatten(en)).sort();
     SUPPORTED_LANGS.forEach((lang) => {
-      const langKeys = Object.keys(LOCALES[lang]).sort();
+      const langKeys = Object.keys(flatten(LOCALES[lang])).sort();
       // Surface the actual diff in the failure message for fast debugging.
       const missing = enKeys.filter((k) => !langKeys.includes(k));
       const extra = langKeys.filter((k) => !enKeys.includes(k));
@@ -141,42 +142,31 @@ describe('i18n Language Detection', () => {
     localStorage.getItem.mockReturnValue(null);
   });
 
-  test('should detect language from localStorage if set', () => {
-    localStorage.getItem.mockReturnValueOnce('ja');
-
-    // Note: This test checks the behavior of getInitialLanguage function
-    // Since we can't directly test the function, we verify i18n is initialized
-    expect(i18n).toBeDefined();
-    expect(i18n.language).toBeDefined();
+  test('chooses the stored language before browser preferences and uses Chinese as the default', () => {
+    expect(getInitialLanguage('en', ['zh-CN'])).toBe('en');
+    expect(getInitialLanguage('pt_BR', ['zh-CN'])).toBe('pt');
+    expect(getInitialLanguage('unsupported', ['it-IT', 'ja-JP'])).toBe('ja');
+    expect(getInitialLanguage(null, ['it-IT'])).toBe('zh');
   });
 
   test('should have all translation strings non-empty', () => {
     SUPPORTED_LANGS.forEach((lang) => {
-      Object.entries(LOCALES[lang]).forEach(([key, value]) => {
-        expect(value).toBeDefined();
-        if (key === 'qa_ui') {
-          expect(typeof value).toBe('object');
-          return;
-        }
+      Object.values(flatten(LOCALES[lang])).forEach(value => {
         expect(typeof value).toBe('string');
-        expect(value.length).toBeGreaterThan(0);
+        expect(value.trim().length).toBeGreaterThan(0);
       });
     });
   });
 
-  test('should keep the qa_ui namespace complete in zh/en and fall back safely elsewhere', () => {
-    const enKeys = Object.keys(en.qa_ui).sort();
-    expect(enKeys.length).toBeGreaterThan(0);
-    expect(Object.keys(zh.qa_ui).sort()).toEqual(enKeys);
-    [en, zh].forEach((locale) => {
-      Object.values(locale.qa_ui).forEach((value) => {
-        expect(typeof value).toBe('string');
-        expect(value.length).toBeGreaterThan(0);
-      });
-    });
-    ['ja', 'es', 'fr', 'ko', 'de', 'pt', 'ru'].forEach((lang) => {
-      expect(i18n.getFixedT(lang)('qa_ui.profile_title')).toBe(en.qa_ui.profile_title);
-    });
+  test('keeps interpolation variables intact in every locale', () => {
+    const source = flatten(en);
+    for (const language of SUPPORTED_LANGS) {
+      for (const [key, value] of Object.entries(flatten(LOCALES[language]))) {
+        expect({ language, key, variables: placeholders(value) }).toEqual({
+          language, key, variables: placeholders(source[key]),
+        });
+      }
+    }
   });
 });
 

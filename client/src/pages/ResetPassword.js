@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { validateAuthForm } from '../utils/authFormValidation';
 import { motion } from 'motion/react';
 import { Eye, EyeOff } from 'lucide-react';
 import { authAPI } from '../services/api';
@@ -22,17 +23,19 @@ function ResetPassword() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    setError('');
+    const validation = validateAuthForm(e.currentTarget);
+    setError(validation);
+    if (validation) return;
     if (!token) {
-      setError(t('reset_no_token'));
+      setError('reset_no_token');
       return;
     }
     if (password.length < 6) {
-      setError(t('reset_too_short'));
+      setError('reset_too_short');
       return;
     }
     if (password !== confirm) {
-      setError(t('reset_mismatch'));
+      setError('reset_mismatch');
       return;
     }
     setLoading(true);
@@ -42,10 +45,10 @@ function ResetPassword() {
         setDone(true);
         setTimeout(() => navigate('/login'), 2000);
       } else {
-        setError((res && res.message) || t('reset_failed'));
+        setError('reset_failed');
       }
     } catch (err) {
-      setError(t('reset_failed'));
+      setError(err.status === 400 ? 'reset_link_invalid' : 'reset_failed');
     } finally {
       setLoading(false);
     }
@@ -76,10 +79,10 @@ function ResetPassword() {
               {t('reset_success')}
             </div>
           ) : (
-            <form onSubmit={handleSubmit} className="space-y-4">
+            <form onSubmit={handleSubmit} noValidate className="space-y-4">
               {error && (
                 <div className="bg-red-50 border border-red-200 text-red-600 px-4 py-3 rounded-xl text-sm">
-                  {error}
+                  {t(error)}
                 </div>
               )}
               <div>

@@ -22,7 +22,7 @@ const LANGUAGES = [
  *   variant    — 'light' (default) | 'dark'  controls text color
  */
 export default function LanguageSwitcher({ className = '', variant = 'light' }) {
-  const { i18n } = useTranslation();
+  const { t, i18n } = useTranslation();
 
   const handleChange = (e) => {
     const lang = e.target.value;
@@ -31,7 +31,7 @@ export default function LanguageSwitcher({ className = '', variant = 'light' }) 
   };
 
   // Normalize language code: "zh-CN" → "zh", fallback to 'zh' if unsupported
-  const currentLang = i18n.language?.split('-')[0] || 'zh';
+  const currentLang = (i18n.resolvedLanguage || i18n.language)?.split('-')[0] || 'zh';
   const matched = SUPPORTED_LANGS.includes(currentLang) ? currentLang : 'zh';
 
   const colorClass = variant === 'dark'
@@ -43,11 +43,11 @@ export default function LanguageSwitcher({ className = '', variant = 'light' }) 
       value={matched}
       onChange={handleChange}
       className={`appearance-none rounded-lg border px-3 py-1.5 text-sm cursor-pointer focus:outline-none focus:ring-2 focus:ring-indigo-500/40 transition ${colorClass} ${className}`}
-      title="Switch language / 切换语言"
-      aria-label="Switch language / 切换语言"
+      title={t('ui_language_label')}
+      aria-label={t('ui_language_label')}
     >
       {LANGUAGES.map(l => (
-        <option key={l.code} value={l.code}>
+        <option key={l.code} value={l.code} lang={l.code}>
           {l.flag} {l.label}
         </option>
       ))}

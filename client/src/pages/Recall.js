@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
 import { motion, AnimatePresence } from 'motion/react';
 import { userAPI, aiAPI } from '../services/api';
 import { GuajiMascot } from '../components/GuajiMascot';
@@ -73,6 +74,7 @@ const emptyRow = () => ({ read: null, recite: null, lastText: '', peek: 0 });
 
 function Recall() {
   const navigate = useNavigate();
+  const { t } = useTranslation();
 
   const [loading, setLoading] = useState(true);
   const [scenario, setScenario] = useState(null);
@@ -141,10 +143,10 @@ function Recall() {
       if (switchSet) {
         setFailedSwitch(true);
         setRetryVariant(variant);
-        setSwitchError('新台词加载超时，请重试。');
+        setSwitchError('recall.load_timeout');
       } else {
         setRetryVariant(variant);
-        setMaterialError('台词加载超时，请重试。');
+        setMaterialError('recall.load_timeout');
       }
       setLoading(false);
       setSwitching(false);
@@ -200,7 +202,7 @@ function Recall() {
       setSynthesizing(false);
       setPreviewError('');
       setTargetLang(resolveLang(language));
-      setScenario({ title: material.scenario || material.topic || 'Daily Recall' });
+      setScenario({ title: material.scenario || material.topic });
       setSentences(next);
       setIdx(0);
       setRows({});
@@ -212,9 +214,9 @@ function Recall() {
       setRetryVariant(variant);
       if (switchSet) {
         setFailedSwitch(true);
-        setSwitchError('新台词加载失败，请重试。');
+        setSwitchError('recall.load_failed');
       } else {
-        setMaterialError('台词加载失败，请重试。');
+        setMaterialError('recall.load_failed');
       }
     } finally {
       clearTimeout(deadline);
@@ -277,20 +279,7 @@ function Recall() {
       onStopping: () => setRecognizing(true),
       // Only event metadata, never transcripts or recorded audio.
       onDiagnostic: metadata => console.info('[Recall ASR]', metadata),
-      onError: error => setRecordingError(({
-        'not-allowed': '无法使用麦克风，请允许麦克风权限后重试。',
-        'service-not-allowed': '浏览器不允许使用语音识别服务，请检查浏览器设置。',
-        'audio-capture': '无法读取麦克风，请检查设备是否可用或被其他应用占用。',
-        network: '浏览器语音识别服务连接失败，请检查网络后重试。（network）',
-        'no-speech': '没有收到最终识别文本，请确认麦克风有输入后重试。（no-speech）',
-        'incomplete-result': '识别服务已结束，但只返回了未确认文本，请重试。（incomplete-result）',
-        'final-result-timeout': '等待最终识别结果超时，请重试。（final-result-timeout）',
-        'incompatible-results': '浏览器返回了异常识别结果，请重试。（incompatible-results）',
-        'recording-interrupted': '录音意外中断，请保持页面在前台并重试。',
-        'recording-too-long': '录音超过两分钟或大小限制，本次未提交，请重新录音。',
-        'transcription-timeout': '转写等待超时，请重新录音重试。',
-        'transcription-unavailable': '转写服务暂时不可用，请重新录音重试。',
-      })[error] || '未获得完整的最终识别结果，请点击说话重试。'),
+      onError: error => setRecordingError(error || 'unknown'),
       onEnd: () => { activeStepRef.current = null; setRecordingFor(null); setRecognizing(false); },
     });
   };
@@ -375,14 +364,14 @@ function Recall() {
       audio.onended = release;
       audio.onerror = () => {
         release();
-        if (sequence === previewSequenceRef.current) setPreviewError('播放失败，请重试');
+        if (sequence === previewSequenceRef.current) setPreviewError('recall.play_failed');
       };
       await audio.play();
     } catch (e) {
       if (sequence === previewSequenceRef.current) {
         stopPreview();
         setSynthesizing(false);
-        setPreviewError('语音合成或播放失败，请重试');
+        setPreviewError('recall.preview_failed');
       }
     } finally {
       if (sequence === previewSequenceRef.current) setSynthesizing(false);
@@ -411,7 +400,7 @@ function Recall() {
     return (
       <div className="flex flex-col items-center justify-center h-screen bg-background-light">
         <GuajiMascot state="idle" size={140} />
-        <p className="mt-4 text-sm text-slate-500">加载今日复述...</p>
+        <p role="status" className="mt-4 text-sm text-slate-500">{t('recall.loading')}</p>
       </div>
     );
   }
@@ -419,9 +408,9 @@ function Recall() {
   if (materialError && totalSentences === 0) {
     return (
       <div className="flex flex-col items-center justify-center h-screen px-6 bg-background-light">
-        <p role="alert" className="text-sm text-red-600">{materialError}</p>
-        <button onClick={() => loadScenario(retryVariant)} className="mt-4 px-5 py-2 rounded-xl bg-primary text-white">重试加载台词</button>
-        <button onClick={() => navigate('/discovery')} className="mt-4">返回首页</button>
+        <p role="alert" className="text-sm text-red-600">{t(materialError)}</p>
+        <button onClick={() => loadScenario(retryVariant)} className="mt-4 px-5 py-2 rounded-xl bg-primary text-white">{t('recall.retry_load')}</button>
+        <button onClick={() => navigate('/discovery')} className="mt-4">{t('recall.back_home')}</button>
       </div>
     );
   }
@@ -431,9 +420,9 @@ function Recall() {
     return (
       <div className="flex flex-col items-center justify-center h-screen px-6 text-center bg-background-light">
         <div style={{ fontSize: 56 }}>🎉</div>
-        <h2 className="mt-3 text-lg font-semibold text-slate-800">今日复述已完成！</h2>
+        <h2 className="mt-3 text-lg font-semibold text-slate-800">{t('recall.completed')}</h2>
         <p className="mt-2 text-sm text-slate-500">
-          {scenario?.title ? `「${scenario.title}」` : '本组'}台词已全部通过。
+          {scenario?.title ? t('recall.completed_scenario', { title: scenario.title }) : t('recall.completed_set')}
         </p>
         {canSwitch ? (
           <button
@@ -442,14 +431,14 @@ function Recall() {
             className="mt-5 px-5 py-2.5 rounded-xl text-white text-sm font-semibold"
             style={{ background: 'linear-gradient(135deg, #637FF1, #a47af6)' }}
           >
-            {switching ? '正在生成新句子…' : failedSwitch ? '重试加载台词' : `切换下一组句子练习（剩余 ${FREE_SWITCH_LIMIT - switchCount} 次）`}
+            {switching ? t('recall.switch_loading') : failedSwitch ? t('recall.retry_load') : t('recall.switch_set', { remaining: FREE_SWITCH_LIMIT - switchCount })}
           </button>
         ) : (
-          <p className="mt-4 text-xs text-slate-400">今日免费切换次数已用完（{FREE_SWITCH_LIMIT}/{FREE_SWITCH_LIMIT}）</p>
+          <p className="mt-4 text-xs text-slate-400">{t('recall.switch_limit', { limit: FREE_SWITCH_LIMIT })}</p>
         )}
-        {switchError && <p className="mt-3 text-xs text-red-600">{switchError}</p>}
+        {switchError && <p role="alert" className="mt-3 text-xs text-red-600">{t(switchError)}</p>}
         <button onClick={() => navigate('/discovery')} className="mt-3 px-5 py-2 rounded-xl bg-slate-100 text-slate-700 text-sm font-semibold">
-          返回首页
+          {t('recall.back_home')}
         </button>
       </div>
     );
@@ -459,10 +448,10 @@ function Recall() {
     return (
       <div className="flex flex-col items-center justify-center h-screen px-6 text-center bg-background-light">
         <div style={{ fontSize: 56 }}>🌿</div>
-        <h2 className="mt-3 text-lg font-semibold text-slate-800">今日没有可复述的句子</h2>
-        <p className="mt-2 text-sm text-slate-500">先去练习几个场景任务，再回来复述效果更好。</p>
+        <h2 className="mt-3 text-lg font-semibold text-slate-800">{t('recall.empty_title')}</h2>
+        <p className="mt-2 text-sm text-slate-500">{t('recall.empty_hint')}</p>
         <button onClick={() => navigate('/discovery')} className="mt-6 px-5 py-2 rounded-xl bg-primary text-white text-sm font-semibold">
-          返回 Discovery
+          {t('recall.back_home')}
         </button>
       </div>
     );
@@ -474,13 +463,15 @@ function Recall() {
       <header className="shrink-0 flex items-center gap-3 px-4 py-3 bg-white border-b border-slate-200">
         <button
           onClick={() => navigate('/discovery')}
-          aria-label="退出"
+          aria-label={t('recall.exit')}
           className="w-9 h-9 rounded-full bg-slate-100 hover:bg-slate-200 flex items-center justify-center"
         >
           <span className="text-lg text-slate-600">×</span>
         </button>
         <div className="flex-1 min-w-0">
-          <h1 className="text-sm font-semibold text-slate-800 truncate">今日复述 · {scenario?.title || ''}</h1>
+          <h1 className="text-sm font-semibold text-slate-800 truncate">
+            {scenario?.title ? t('recall.title_with_scenario', { title: scenario.title }) : t('recall.title')}
+          </h1>
         </div>
         <span className="text-xs font-semibold text-slate-500 tabular-nums">{progressLabel}</span>
       </header>
@@ -498,7 +489,7 @@ function Recall() {
             <div className="flex items-center justify-between">
               <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-xs font-medium"
                     style={{ background: '#637FF115', color: '#637FF1' }}>
-                <span>📝</span>台词卡
+                <span>📝</span>{t('recall.cue_card')}
               </span>
             </div>
 
@@ -507,8 +498,8 @@ function Recall() {
                 masked Step 2 acting as a free peek for the user. */}
             <StepBlock
               stepNumber={1}
-              title="跟读练习"
-              hint="看着台词大声念一遍，识别通过后进入背诵阶段。"
+              title={t('recall.read_title')}
+              hint={t('recall.read_hint')}
               passed={readPassed}
               collapsed={readPassed}
               score={row.read}
@@ -522,16 +513,16 @@ function Recall() {
                   type="button"
                   onClick={playPreview}
                   disabled={synthesizing || !!recordingFor}
-                  title="试听"
+                  title={t('recall.listen')}
                   className="shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-full text-xs font-semibold border transition disabled:opacity-50 select-none"
                   style={{ borderColor: '#637FF1', color: '#637FF1', background: '#637FF108' }}
                 >
-                  {synthesizing ? '合成中…' : '🔊 试听'}
+                  {synthesizing ? t('recall.preview_loading') : <>🔊 {t('recall.listen')}</>}
                 </button>
               </div>
               {previewError && (
                 <button type="button" onClick={playPreview} className="text-xs text-red-600 underline">
-                  {previewError}
+                  {t(previewError)}
                 </button>
               )}
             </StepBlock>
@@ -539,10 +530,8 @@ function Recall() {
             {/* Step 2: RECITE from memory (cue hidden unless peeking) */}
             <StepBlock
               stepNumber={2}
-              title="背诵练习"
-              hint={readPassed
-                ? '台词已遮挡，凭记忆完整背诵。需要时按住 👀 偷看。'
-                : '请先完成跟读练习。'}
+              title={t('recall.recite_title')}
+              hint={t(readPassed ? 'recall.recite_hint' : 'recall.recite_locked')}
               passed={recitePassed}
               score={row.recite}
               disabled={!readPassed}
@@ -558,12 +547,12 @@ function Recall() {
               {isPeeking && readPassed ? (
                 <div>
                   <div className="flex items-center gap-2 text-xs font-semibold mb-2" style={{ color: '#6366F1' }}>
-                    <span>👀</span><span>偷看模式</span>
+                    <span>👀</span><span>{t('recall.peeking')}</span>
                   </div>
                   <p className="text-[17px] leading-relaxed text-slate-800 font-medium">
                     {currentSentence}
                   </p>
-                  <p className="mt-2 text-xs text-slate-500">松开按钮恢复遮挡。</p>
+                  <p className="mt-2 text-xs text-slate-500">{t('recall.release_peek')}</p>
                 </div>
               ) : (
                 <div>
@@ -582,7 +571,7 @@ function Recall() {
                 must be hidden. After both steps pass it's safe to show again. */}
             {row.lastText && (!readPassed || recitePassed) && (
               <p className="text-xs text-slate-500">
-                <span className="font-medium text-slate-600">识别到：</span> {row.lastText}
+                <span className="font-medium text-slate-600">{t('recall.transcript')}</span> {row.lastText}
               </p>
             )}
           </motion.div>
@@ -595,16 +584,15 @@ function Recall() {
           // 当前活动步骤：跟读未过 → 录跟读；跟读已过 → 录背诵
           const activeStep = !readPassed ? 'read' : 'recite';
           const isRecording = recordingFor === activeStep;
-          const stepLabel = activeStep === 'read' ? '跟读' : '背诵';
           return (
             <>
               {/* 微型步骤指示，告诉用户单按钮当前在录哪一步 */}
               <div className="flex items-center justify-center gap-2 text-xs">
                 <span className={`px-2 py-0.5 rounded-full font-medium ${readPassed ? 'bg-emerald-50 text-emerald-600' : 'bg-indigo-50 text-indigo-600'}`}>
-                  跟读 {readPassed ? '✓' : '…'}
+                  {t('recall.read')} {readPassed ? '✓' : '…'}
                 </span>
                 <span className={`px-2 py-0.5 rounded-full font-medium ${recitePassed ? 'bg-emerald-50 text-emerald-600' : readPassed ? 'bg-indigo-50 text-indigo-600' : 'bg-slate-100 text-slate-400'}`}>
-                  背诵 {recitePassed ? '✓' : readPassed ? '…' : ''}
+                  {t('recall.recite')} {recitePassed ? '✓' : readPassed ? '…' : ''}
                 </span>
               </div>
 
@@ -619,19 +607,21 @@ function Recall() {
                     : 'linear-gradient(135deg, #637FF1, #a47af6)',
                 }}
               >
-                🎙️ {recognizing ? '识别中…' : isRecording ? '点击结束' : canAdvance ? '本句已完成' : `点击说话（${stepLabel}）`}
+                🎙️ {t(recognizing ? 'recall.recognizing' : isRecording ? 'recall.stop_recording' : canAdvance ? 'recall.sentence_completed' : `recall.record_${activeStep}`)}
               </button>
               {!canAdvance && (
-                <p className="text-center text-xs text-slate-500">停顿不会结束录音，读完后请点击结束。每次最长两分钟。</p>
+                <p className="text-center text-xs text-slate-500">{t('recall.record_hint')}</p>
               )}
-              {recordingError && <p role="alert" className="text-center text-sm text-red-600">{recordingError}</p>}
+              {recordingError && <p role="alert" className="text-center text-sm text-red-600">
+                {t([`recall.errors.${recordingError}`, 'recall.errors.unknown'])}
+              </p>}
 
               {recognitionUnavailable && !canAdvance && (
                 <button
                   onClick={() => manualPass(activeStep)}
                   className="block mx-auto text-xs text-slate-500 underline underline-offset-2"
                 >
-                  手动标记通过
+                  {t('recall.manual_pass')}
                 </button>
               )}
             </>
@@ -645,16 +635,16 @@ function Recall() {
             disabled={idx === 0}
             className="flex-1 px-4 py-2.5 rounded-xl font-semibold text-sm border border-slate-200 bg-white text-slate-700 disabled:opacity-40 disabled:cursor-not-allowed"
           >
-            ← 上一句
+            ← {t('recall.previous')}
           </button>
           <button
             onClick={goNext}
             disabled={!canGoNext}
             className="flex-1 px-4 py-2.5 rounded-xl font-semibold text-sm text-white disabled:opacity-40 disabled:cursor-not-allowed"
             style={{ background: canGoNext ? 'linear-gradient(135deg, #637FF1, #a47af6)' : '#94A3B8' }}
-            title={canAdvance ? '' : '需先完成跟读和背诵两步'}
+            title={canAdvance ? '' : t('recall.next_locked')}
           >
-            {isLast ? '完成' : '下一句 →'}
+            {isLast ? t('recall.finish') : <>{t('recall.next')} →</>}
           </button>
         </div>
       </footer>
@@ -666,6 +656,7 @@ function StepBlock({
   stepNumber, title, hint, passed, collapsed, score, disabled,
   peekControls, children,
 }) {
+  const { t } = useTranslation();
   const pct = score == null ? null : Math.round(score * 100);
 
   // Collapsed mode: when a step has been passed AND we want to hide the
@@ -685,12 +676,12 @@ function StepBlock({
             >
               ✓
             </span>
-            <span className="text-sm font-semibold text-slate-700">{title} · 已完成</span>
+            <span className="text-sm font-semibold text-slate-700">{t('recall.step_completed', { title })}</span>
           </div>
           {pct != null && (
             <span className="text-xs font-semibold px-2 py-0.5 rounded-full"
                   style={{ background: '#D1FAE5', color: '#065F46' }}>
-              识别 {pct}%
+              {t('recall.match_score', { score: pct })}
             </span>
           )}
         </div>
@@ -725,7 +716,7 @@ function StepBlock({
               color: passed ? '#065F46' : '#92400E',
             }}
           >
-            识别 {pct}%
+            {t('recall.match_score', { score: pct })}
           </span>
         )}
       </div>
@@ -741,6 +732,7 @@ function StepBlock({
 }
 
 function PeekButton({ isPeeking, count, onStart, onEnd }) {
+  const { t } = useTranslation();
   // Press-and-hold reliably: use Pointer Events with `setPointerCapture`, so
   // the pointer stream stays bound to this element even when the user's
   // finger/mouse drifts off the button (e.g. when `active:scale-95` shrinks
@@ -782,9 +774,9 @@ function PeekButton({ isPeeking, count, onStart, onEnd }) {
         }}
         aria-pressed={isPeeking}
       >
-        👀 按住偷看
+        👀 {t('recall.hold_to_peek')}
       </button>
-      {count > 0 && <span className="text-xs text-slate-400">{count} 次</span>}
+      {count > 0 && <span className="text-xs text-slate-400">{t('recall.peek_count', { uses: count })}</span>}
     </div>
   );
 }
