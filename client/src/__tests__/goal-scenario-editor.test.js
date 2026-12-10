@@ -6,15 +6,16 @@ import GoalScenarioEditor from '../components/GoalScenarioEditor';
 import { aiAPI, userAPI } from '../services/api';
 import { changedProgressScenarios, publishGoalScenariosUpdate, scenarioPayload, subscribeGoalScenariosUpdates, validateGoalScenarios } from '../utils/goalScenarios';
 import zh from '../i18n/locales/zh.json';
+import en from '../i18n/locales/en.json';
 
 jest.mock('../services/api', () => ({ aiAPI: { generateScenario: jest.fn() }, userAPI: { updateGoalScenarios: jest.fn() } }));
 const scene = (title = '点餐') => ({ title, image_url: 'https://example.com/cover.png', tasks: ['询问菜单', '点一份主菜', '请求结账'].map((text, i) => ({ id: i + 40, text, score: i === 0 ? 3 : 0, interaction_count: i === 0 ? 4 : 0, scoring_generation: 3, status: 'pending' })) });
 const goal = () => ({ id: 7, status: 'paused', description: '旅行口语', type: 'travel_survival', target_language: 'English', target_level: 'Intermediate', interests: 'Food', scenarios: [scene()] });
 const deferred = () => { let resolve; let reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
 
-async function setup(overrides = {}) {
+async function setup(overrides = {}, language = 'zh') {
   const i18n = createInstance();
-  await i18n.init({ lng: 'zh', resources: { zh: { translation: zh } } });
+  await i18n.init({ lng: language, resources: { zh: { translation: zh }, en: { translation: en } } });
   const props = { goal: goal(), nativeLanguage: 'zh', onClose: jest.fn(), onSaved: jest.fn(), ...overrides };
   return { ...render(<I18nextProvider i18n={i18n}><GoalScenarioEditor {...props} /></I18nextProvider>), props };
 }
@@ -46,15 +47,27 @@ test('warns for changed practiced tasks, strips UI and scoring fields, saves onc
 });
 
 test('failed save retains the editor, edited content and server field errors', async () => {
-  userAPI.updateGoalScenarios.mockRejectedValue(Object.assign(new Error('练习进度正在更新，请稍后重试保存'), { fields: [{ field: 'scenarios[0].title', message: '标题冲突' }] }));
+  userAPI.updateGoalScenarios.mockRejectedValue(Object.assign(new Error('请求参数验证失败'), { fields: [{ field: 'scenarios[0].title', message: '场景标题不能重复' }] }));
   const { props } = await setup();
   fireEvent.change(screen.getByRole('textbox', { name: '场景标题' }), { target: { value: '咖啡店' } });
   fireEvent.click(screen.getByRole('button', { name: '保存场景' }));
   await screen.findByRole('alert');
   expect(screen.getByRole('textbox', { name: '场景标题' })).toHaveValue('咖啡店');
-  expect(screen.getByText('标题冲突')).toBeInTheDocument();
+  expect(screen.getByText(zh.qa_ui.scenario_duplicate_title)).toBeInTheDocument();
   expect(props.onClose).not.toHaveBeenCalled(); expect(props.onSaved).not.toHaveBeenCalled();
   expect(screen.getByRole('button', { name: '保存场景' })).toBeEnabled();
+});
+
+test('shows a save conflict in the interface language and keeps unsaved edits', async () => {
+  userAPI.updateGoalScenarios.mockRejectedValue(Object.assign(new Error('练习进度正在更新，请稍后重试保存'), { code: 'scenarios_busy' }));
+  await setup({}, 'en');
+  const title = screen.getByRole('textbox', { name: 'Scenario title' });
+  fireEvent.change(title, { target: { value: 'Coffee shop' } });
+  fireEvent.click(screen.getByRole('button', { name: 'Save scenarios' }));
+
+  expect(await screen.findByRole('alert')).toHaveTextContent('Practice progress is being updated. Please try saving again shortly.');
+  expect(title).toHaveValue('Coffee shop');
+  expect(screen.getByRole('button', { name: 'Save scenarios' })).toBeEnabled();
 });
 
 test('validation prevents empty title and duplicate tasks before sending', async () => {

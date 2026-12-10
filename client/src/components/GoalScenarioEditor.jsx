@@ -8,6 +8,24 @@ import { changedProgressScenarios, isScenarioLocked, MAX_GOAL_SCENARIOS, scenari
 const inputClass = 'w-full rounded-xl border border-slate-300 bg-white p-3 text-sm text-slate-900 focus:outline-none focus:ring-2 focus:ring-primary disabled:bg-slate-100 disabled:text-slate-500 dark:border-slate-600 dark:bg-slate-900 dark:text-white dark:disabled:bg-slate-700';
 const buttonClass = 'inline-flex items-center justify-center gap-2 rounded-xl px-3 py-2 text-sm font-medium min-h-[44px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-50';
 
+const saveErrorKeys = new Map([
+  ['scenarios_busy', 'qa_ui.scenario_save_busy'],
+  ['scenario_locked', 'qa_ui.scenario_edit_locked'],
+  ['goal_not_editable', 'qa_ui.scenario_goal_not_editable'],
+  ['goal_not_found', 'qa_ui.scenario_goal_unavailable'],
+]);
+
+const fieldErrorKeys = new Map([
+  ['请保留 1–12 个场景', 'qa_ui.scenario_count_error'],
+  ['场景标题必须是文字', 'qa_ui.scenario_title_error'],
+  ['场景标题需为 1–100 个字', 'qa_ui.scenario_title_error'],
+  ['场景标题不能重复', 'qa_ui.scenario_duplicate_title'],
+  ['每个场景必须有 3 个子任务', 'qa_ui.scenario_tasks_error'],
+  ['子任务必须是文字', 'qa_ui.scenario_task_error'],
+  ['子任务需为 1–300 个字', 'qa_ui.scenario_task_error'],
+  ['同一场景的子任务不能重复', 'qa_ui.scenario_duplicate_task'],
+]);
+
 export default function GoalScenarioEditor({ goal, nativeLanguage, onClose, onSaved }) {
   const { t } = useTranslation();
   const nextKey = useRef(0);
@@ -66,7 +84,7 @@ export default function GoalScenarioEditor({ goal, nativeLanguage, onClose, onSa
   const save = async event => {
     event.preventDefault();
     if (saveRef.current || requestRef.current) return;
-    const validation = validateGoalScenarios(scenarios, t);
+    const validation = validateGoalScenarios(scenarios, key => key);
     setErrors(validation); setError('');
     if (Object.keys(validation).length) return;
     if (changedProgress.length && !window.confirm(t('qa_ui.scenario_progress_confirm'))) return;
@@ -77,15 +95,18 @@ export default function GoalScenarioEditor({ goal, nativeLanguage, onClose, onSa
       if (mountedRef.current) onSaved(result.goal);
     } catch (err) {
       if (mountedRef.current) {
-        setError('qa_ui.scenario_save_failed');
-        setErrors(Object.fromEntries((err.fields || []).map(field => [String(field.field).replace(/\[(\d+)\]/g, '.$1'), field.message])));
+        setError(saveErrorKeys.get(err.code) || 'qa_ui.scenario_save_failed');
+        setErrors(Object.fromEntries((err.fields || []).map(field => [
+          String(field.field).replace(/\[(\d+)\]/g, '.$1'),
+          fieldErrorKeys.get(field.message) || 'qa_ui.scenario_save_failed',
+        ])));
       }
     } finally {
       saveRef.current = false;
       if (mountedRef.current) setSaving(false);
     }
   };
-  const fieldError = name => errors[name] && <p id={`error-${name}`} className="text-xs text-red-600 mt-1">{errors[name]}</p>;
+  const fieldError = name => errors[name] && <p id={`error-${name}`} className="text-xs text-red-600 mt-1">{t(errors[name])}</p>;
   return (
     <AccessibleDialog title={t('qa_ui.edit_scenarios')} closeLabel={t('qa_ui.scenario_close')} onClose={close} panelClassName="max-w-3xl rounded-2xl max-h-[90dvh] flex flex-col overflow-hidden">
       <header className="p-5 pr-16 border-b border-slate-100 dark:border-slate-700">
