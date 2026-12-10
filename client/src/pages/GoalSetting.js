@@ -6,84 +6,71 @@ import { motion, AnimatePresence } from 'motion/react';
 import TutorVoicePicker from '../components/TutorVoicePicker';
 import { VOICE_OPTIONS } from '../config/personaConfig';
 import { GuajiMascot } from '../components/GuajiMascot';
-import { LANGUAGES as SHARED_LANGUAGES } from '../constants/languages';
+import { LANGUAGES, getLanguageLabel } from '../constants/languages';
 import { useTranslation } from 'react-i18next';
 
 const TOTAL_STEPS = 5;  // Welcome + Language + Quiz + Goal/Voice + Scenarios
 
-// ── 目标语言选项 ──
-// 与 Profile 母语 / Onboarding 母语同源（constants/languages.js，29 种全集）。
-// 此处「选择想练习的外语」用中文译名（labelZh）映射到 label，保持原中文界面 UI。
-const LANGUAGES = SHARED_LANGUAGES.map((l) => ({
-  value: l.value,
-  label: l.labelZh,
-  flag: l.flag,
-}));
-
 const LEVELS = [
-  { value: 'Beginner',     label: '初级', desc: '掌握基础，建立开口信心', emoji: '🌱' },
-  { value: 'Intermediate', label: '中级', desc: '流利对话，提升地道表达', emoji: '🗣️' },
-  { value: 'Advanced',     label: '高级', desc: '精益求精，突破语言天花板', emoji: '🌟' },
+  { value: 'Beginner', emoji: '🌱' },
+  { value: 'Intermediate', emoji: '🗣️' },
+  { value: 'Advanced', emoji: '🌟' },
 ];
 
 // ── 口语水平调查问卷 ──
 const QUIZ_QUESTIONS = [
   {
     id: 'q1', icon: '🌍',
-    question: '你目前最常接触外语的场景是什么？',
     type: 'single',
     options: [
-      { label: '几乎不接触，靠课本/应试', score: 0, emoji: '📚' },
-      { label: '偶尔刷外语内容（视频/音乐）', score: 2, emoji: '🎵' },
-      { label: '工作/学习中需要读写，但很少开口', score: 4, emoji: '💻' },
-      { label: '身边有外国同事或朋友，常用外语', score: 7, emoji: '👥' },
-      { label: '生活在外语环境中，天天沉浸', score: 10, emoji: '✈️' },
+      { id: 'q1_1', score: 0, emoji: '📚' },
+      { id: 'q1_2', score: 2, emoji: '🎵' },
+      { id: 'q1_3', score: 4, emoji: '💻' },
+      { id: 'q1_4', score: 7, emoji: '👥' },
+      { id: 'q1_5', score: 10, emoji: '✈️' },
     ],
   },
   {
     id: 'q2', icon: '⏰',
-    question: '你多久会主动开口说外语？',
     type: 'single',
     options: [
-      { label: '从来不说，太怕尴尬了', score: 0, emoji: '🙈' },
-      { label: '偶尔（一个月不到几次）', score: 2, emoji: '😅' },
-      { label: '每周都会说几次', score: 4, emoji: '😊' },
-      { label: '几乎每天都开口', score: 6, emoji: '💬' },
+      { id: 'q2_1', score: 0, emoji: '🙈' },
+      { id: 'q2_2', score: 2, emoji: '😅' },
+      { id: 'q2_3', score: 4, emoji: '😊' },
+      { id: 'q2_4', score: 6, emoji: '💬' },
     ],
   },
   {
     id: 'q3', icon: '☕',
-    question: '遇到外国人随意闲聊（small talk），你通常怎么反应？',
     type: 'single',
     options: [
-      { label: '沉默或摆手，完全不知道说啥', score: 0, emoji: '😶' },
-      { label: '能应付简单问候，再深入就卡壳', score: 2, emoji: '😬' },
-      { label: '可以聊天气、爱好等轻松话题', score: 5, emoji: '🙂' },
-      { label: '聊得来，能玩梗开玩笑', score: 7, emoji: '😄' },
-      { label: '完全没压力，融入当地人圈子', score: 9, emoji: '🤝' },
+      { id: 'q3_1', score: 0, emoji: '😶' },
+      { id: 'q3_2', score: 2, emoji: '😬' },
+      { id: 'q3_3', score: 5, emoji: '🙂' },
+      { id: 'q3_4', score: 7, emoji: '😄' },
+      { id: 'q3_5', score: 9, emoji: '🤝' },
     ],
   },
   {
     id: 'q4', icon: '✅',
-    question: '以下场景，你能独立应对哪些？（可多选）',
     type: 'multi',
     options: [
-      { label: '问路或乘坐公共交通', emoji: '🚌' },
-      { label: '餐厅点餐、咖啡厅闲聊', emoji: '🍽️' },
-      { label: '工作中介绍自己或做简单汇报', emoji: '💼' },
-      { label: '和朋友讨论新闻、电影或热点话题', emoji: '📱' },
-      { label: '无字幕看懂外语电影/综艺', emoji: '🎬' },
+      { id: 'q4_1', emoji: '🚌' },
+      { id: 'q4_2', emoji: '🍽️' },
+      { id: 'q4_3', emoji: '💼' },
+      { id: 'q4_4', emoji: '📱' },
+      { id: 'q4_5', emoji: '🎬' },
     ],
   },
 ];
 
 const LEVEL_MAP = [
-  { min: 0,  max: 4,  cefr: 'A1', label: '入门级', tag: 'Beginner',          color: '#10B981', emoji: '🌱' },
-  { min: 5,  max: 9,  cefr: 'A2', label: '基础级', tag: 'Elementary',        color: '#3B82F6', emoji: '📖' },
-  { min: 10, max: 15, cefr: 'B1', label: '中级',   tag: 'Intermediate',      color: '#637FF1', emoji: '🗣️' },
-  { min: 16, max: 21, cefr: 'B2', label: '中高级', tag: 'Upper-Intermediate', color: '#8B5CF6', emoji: '💼' },
-  { min: 22, max: 24, cefr: 'C1', label: '高级',   tag: 'Advanced',          color: '#F59E0B', emoji: '🌟' },
-  { min: 25, max: 99, cefr: 'C2', label: '近母语级', tag: 'Fluent',          color: '#EF4444', emoji: '🏆' },
+  { min: 0,  max: 4,  cefr: 'A1', tag: 'Beginner',          color: '#10B981', emoji: '🌱' },
+  { min: 5,  max: 9,  cefr: 'A2', tag: 'Elementary',        color: '#3B82F6', emoji: '📖' },
+  { min: 10, max: 15, cefr: 'B1',   tag: 'Intermediate',      color: '#637FF1', emoji: '🗣️' },
+  { min: 16, max: 21, cefr: 'B2', tag: 'Upper-Intermediate', color: '#8B5CF6', emoji: '💼' },
+  { min: 22, max: 24, cefr: 'C1',   tag: 'Advanced',          color: '#F59E0B', emoji: '🌟' },
+  { min: 25, max: 99, cefr: 'C2', tag: 'Fluent',          color: '#EF4444', emoji: '🏆' },
 ];
 
 function getLevel(score) {
@@ -96,7 +83,7 @@ function calcQuizScore(answers) {
     const ans = answers[q.id];
     if (!ans) return;
     if (q.type === 'single') {
-      const opt = q.options.find(o => o.label === ans);
+      const opt = q.options.find(o => o.id === ans);
       if (opt) total += opt.score;
     } else {
       total += (ans || []).length;
@@ -112,12 +99,12 @@ function scoreToProficiency(score) {
 
 // ── 目标类型 ──
 const GOAL_TYPES = [
-  { value: 'daily_conversation', label: '日常对话', emoji: '💬' },
-  { value: 'business_meeting',   label: '商务会议', emoji: '💼' },
-  { value: 'travel_survival',    label: '旅行生存', emoji: '✈️' },
-  { value: 'exam_prep',          label: '考试备考', emoji: '📝' },
-  { value: 'presentation',       label: '演讲表达', emoji: '🎤' },
-  { value: 'custom',             label: '自定义',   emoji: '✏️' },
+  { value: 'daily_conversation', emoji: '💬' },
+  { value: 'business_meeting', emoji: '💼' },
+  { value: 'travel_survival', emoji: '✈️' },
+  { value: 'exam_prep', emoji: '📝' },
+  { value: 'presentation', emoji: '🎤' },
+  { value: 'custom',   emoji: '✏️' },
 ];
 
 // VOICE_OPTIONS imported from personaConfig.js
@@ -135,7 +122,7 @@ const slideVariants = {
 };
 
 export default function GoalSetting() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const location = useLocation();
   const { user, updateProfile } = useAuth();
@@ -191,7 +178,7 @@ export default function GoalSetting() {
 
   const handleGenerateScenarios = async () => {
     if (goalType === 'custom' && !customGoalType.trim()) {
-      setError('请填写自定义练习方向');
+      setError('goal_setup.custom_required');
       return;
     }
     // Abort any prior in-flight request before starting a new one so rapid
@@ -221,11 +208,11 @@ export default function GoalSetting() {
         localStorage.setItem('ai_voice', selectedVoice);
         goTo(5);
       } else {
-        setError('AI 未返回有效场景，请重试。');
+        setError('goal_setup.empty_response');
       }
     } catch {
       if (signal.aborted) return;
-      setError('场景生成失败，请检查网络后重试。');
+      setError('goal_setup.generate_failed');
     }
     if (signal.aborted) return;
     setIsGenerating(false);
@@ -233,7 +220,7 @@ export default function GoalSetting() {
   };
 
   const handleSubmit = async () => {
-    if (scenarios.length === 0) { setError('请保留至少一个场景。'); return; }
+    if (scenarios.length === 0) { setError('goal_setup.keep_scenario'); return; }
     setError(''); setSuccess('');
     try {
       const finalGoalType = goalType === 'custom' ? customGoalType.trim() : goalType;
@@ -251,17 +238,17 @@ export default function GoalSetting() {
         // （仅用于 React key，不该进 JSONB）。`...rest` 已含 title/tasks，无需重复覆盖。
         scenarios: scenarios.map(({ id, ...rest }) => rest),
       });
-      setSuccess('目标设置成功！');
+      setSuccess('goal_setup.saved');
       // Signal first-login Onboarding Tour to auto-start on Discovery landing.
       setTimeout(() => navigate('/discovery', { state: { startTour: true } }), 1200);
     } catch (err) {
-      setError(err.message || '设置目标失败，请重试。');
+      setError('goal_setup.save_failed');
     }
   };
 
   const handleRemoveScenario = (id) => setScenarios(scenarios.filter(s => s.id !== id));
   const handleSaveEdit = () => {
-    if (!editingScenario?.title?.trim()) { setError('标题不能为空'); return; }
+    if (!editingScenario?.title?.trim()) { setError('goal_setup.title_required'); return; }
     setScenarios(scenarios.map(s => s.id === editingScenario.id ? editingScenario : s));
     setEditingScenario(null); setError('');
   };
@@ -294,11 +281,11 @@ export default function GoalSetting() {
   };
 
   const nextLabel = step === 1 ? t('qa_ui.get_started')
-    : step === 3 && currentQ < QUIZ_QUESTIONS.length - 1 ? '下一题'
-    : step === 3 ? '查看结果'
-    : step === 4 ? (isGenerating ? '生成中...' : '生成场景')
-    : step === 5 ? '确认开始'
-    : '下一步';
+    : step === 3 && currentQ < QUIZ_QUESTIONS.length - 1 ? t('goal_setup.next_question')
+    : step === 3 ? t('goal_setup.view_results')
+    : step === 4 ? (isGenerating ? t('goal_setup.generating') : t('goal_setup.generate'))
+    : step === 5 ? t('goal_setup.confirm')
+    : t('goal_setup.next');
 
   const canNext = step === 2 ? !!targetLanguage
     : step === 3 ? isQuizAnswered(QUIZ_QUESTIONS[currentQ])
@@ -318,7 +305,7 @@ export default function GoalSetting() {
           <span className="font-bold text-slate-900 text-base">Guaji</span>
         </div>
         {step > 1 && (
-          <span className="text-sm text-slate-400">步骤 {displayStep} / {displayTotal}</span>
+          <span className="text-sm text-slate-400">{t('goal_setup.step', { current: displayStep, total: displayTotal })}</span>
         )}
       </div>
 
@@ -374,8 +361,8 @@ export default function GoalSetting() {
             {step === 2 && (
               <div className="bg-white rounded-3xl shadow-sm p-6 space-y-6">
                 <div>
-                  <h2 className="text-lg font-bold text-slate-900 mb-1">选择学习语言</h2>
-                  <p className="text-xs text-slate-400 mb-4">选择你想练习的外语</p>
+                  <h2 className="text-lg font-bold text-slate-900 mb-1">{t('goal_setup.language')}</h2>
+                  <p className="text-xs text-slate-400 mb-4">{t('goal_setup.language_hint')}</p>
                   <div className="grid grid-cols-3 gap-2" style={{ maxHeight: '280px', overflowY: 'auto' }}>
                     {LANGUAGES.map(l => (
                       <button key={l.value} onClick={() => setTargetLanguage(l.value)}
@@ -385,13 +372,13 @@ export default function GoalSetting() {
                           background:  targetLanguage === l.value ? 'rgba(99,127,241,0.07)' : '#fff',
                         }}>
                         <span className="text-2xl">{l.flag}</span>
-                        <span className="text-xs font-medium text-slate-700">{l.label}</span>
+                        <span className="text-xs font-medium text-slate-700">{getLanguageLabel(l, i18n.resolvedLanguage)}</span>
                       </button>
                     ))}
                   </div>
                 </div>
                 <div>
-                  <h2 className="text-sm font-bold text-slate-900 mb-3">目标等级</h2>
+                  <h2 className="text-sm font-bold text-slate-900 mb-3">{t('goal_setup.target_level')}</h2>
                   <div className="space-y-2">
                     {LEVELS.map(lv => (
                       <button key={lv.value} onClick={() => setTargetLevel(lv.value)}
@@ -402,8 +389,8 @@ export default function GoalSetting() {
                         }}>
                         <span className="text-xl">{lv.emoji}</span>
                         <div className="flex-1">
-                          <p className="font-bold text-sm text-slate-900">{lv.label}</p>
-                          <p className="text-xs text-slate-400">{lv.desc}</p>
+                          <p className="font-bold text-sm text-slate-900">{t(`goal_setup.level_${lv.value}`)}</p>
+                          <p className="text-xs text-slate-400">{t(`goal_setup.level_${lv.value}_detail`)}</p>
                         </div>
                         {targetLevel === lv.value && <span className="text-primary font-bold">✓</span>}
                       </button>
@@ -419,7 +406,7 @@ export default function GoalSetting() {
                 {/* Question header */}
                 <div className="flex items-center gap-2 mb-1">
                   <span className="text-2xl">{QUIZ_QUESTIONS[currentQ].icon}</span>
-                  <span className="text-xs text-slate-400">问题 {currentQ + 1} / {QUIZ_QUESTIONS.length}</span>
+                  <span className="text-xs text-slate-400">{t('goal_setup.question_number', { current: currentQ + 1, total: QUIZ_QUESTIONS.length })}</span>
                 </div>
                 {/* Question dots */}
                 <div className="flex gap-1.5 mb-4">
@@ -429,39 +416,39 @@ export default function GoalSetting() {
                   ))}
                 </div>
                 <h2 className="text-base font-bold text-slate-900 mb-5 leading-snug">
-                  {QUIZ_QUESTIONS[currentQ].question}
+                  {t(`goal_setup.${QUIZ_QUESTIONS[currentQ].id}`)}
                 </h2>
                 <div className="space-y-2">
                   {QUIZ_QUESTIONS[currentQ].type === 'single'
                     ? QUIZ_QUESTIONS[currentQ].options.map(opt => {
-                        const selected = quizAnswers[QUIZ_QUESTIONS[currentQ].id] === opt.label;
+                        const selected = quizAnswers[QUIZ_QUESTIONS[currentQ].id] === opt.id;
                         return (
-                          <button key={opt.label}
-                            onClick={() => handleSingleAnswer(QUIZ_QUESTIONS[currentQ].id, opt.label)}
+                          <button key={opt.id}
+                            onClick={() => handleSingleAnswer(QUIZ_QUESTIONS[currentQ].id, opt.id)}
                             className="w-full flex items-center gap-3 p-3.5 rounded-2xl border-2 transition-all text-left"
                             style={{
                               borderColor: selected ? '#637FF1' : '#E5E7EB',
                               background:  selected ? 'rgba(99,127,241,0.07)' : '#fff',
                             }}>
                             <span className="text-xl shrink-0">{opt.emoji}</span>
-                            <span className="text-sm text-slate-800 flex-1">{opt.label}</span>
+                            <span className="text-sm text-slate-800 flex-1">{t(`goal_setup.${opt.id}`)}</span>
                             {selected && <span className="text-primary font-bold shrink-0">✓</span>}
                           </button>
                         );
                       })
                     : QUIZ_QUESTIONS[currentQ].options.map(opt => {
                         const arr = quizAnswers[QUIZ_QUESTIONS[currentQ].id] || [];
-                        const selected = arr.includes(opt.label);
+                        const selected = arr.includes(opt.id);
                         return (
-                          <button key={opt.label}
-                            onClick={() => handleMultiAnswer(QUIZ_QUESTIONS[currentQ].id, opt.label)}
+                          <button key={opt.id}
+                            onClick={() => handleMultiAnswer(QUIZ_QUESTIONS[currentQ].id, opt.id)}
                             className="w-full flex items-center gap-3 p-3.5 rounded-2xl border-2 transition-all text-left"
                             style={{
                               borderColor: selected ? '#637FF1' : '#E5E7EB',
                               background:  selected ? 'rgba(99,127,241,0.07)' : '#fff',
                             }}>
                             <span className="text-xl shrink-0">{opt.emoji}</span>
-                            <span className="text-sm text-slate-800 flex-1">{opt.label}</span>
+                            <span className="text-sm text-slate-800 flex-1">{t(`goal_setup.${opt.id}`)}</span>
                             {selected && <span className="text-primary font-bold shrink-0">✓</span>}
                           </button>
                         );
@@ -480,14 +467,14 @@ export default function GoalSetting() {
                   <span className="text-2xl">{detectedLevel.emoji}</span>
                   <div>
                     <p className="text-xs font-bold" style={{ color: detectedLevel.color }}>
-                      测评结果：{detectedLevel.cefr} · {detectedLevel.label}
+                      {t('goal_setup.results', { cefr: detectedLevel.cefr, level: t(`goal_setup.cefr_${detectedLevel.cefr}`) })}
                     </p>
-                    <p className="text-xs text-slate-500">当前口语水平 {proficiency}分 · 场景将匹配你的水平</p>
+                    <p className="text-xs text-slate-500">{t('goal_setup.result_detail', { score: proficiency })}</p>
                   </div>
                 </div>
 
                 <div>
-                  <h2 className="text-sm font-bold text-slate-900 mb-3">练习方向</h2>
+                  <h2 className="text-sm font-bold text-slate-900 mb-3">{t('goal_setup.direction')}</h2>
                   <div className="grid grid-cols-2 gap-2">
                     {GOAL_TYPES.map(g => (
                       <button key={g.value} onClick={() => setGoalType(g.value)}
@@ -497,14 +484,14 @@ export default function GoalSetting() {
                           background:  goalType === g.value ? 'rgba(99,127,241,0.07)' : '#fff',
                         }}>
                         <span className="text-xl">{g.emoji}</span>
-                        <span className="text-sm font-medium text-slate-800">{g.label}</span>
+                        <span className="text-sm font-medium text-slate-800">{t(`goal_setup.type_${g.value}`)}</span>
                       </button>
                     ))}
                   </div>
                   {goalType === 'custom' && (
                     <div className="mt-3">
                       <div className="flex items-center justify-between mb-1">
-                        <span className="text-xs text-slate-500">请输入你的练习方向</span>
+                        <span className="text-xs text-slate-500">{t('goal_setup.custom_hint')}</span>
                         <span className={`text-xs ${customGoalType.length > 40 ? 'text-red-400' : 'text-slate-400'}`}>
                           {customGoalType.length}/50
                         </span>
@@ -514,7 +501,7 @@ export default function GoalSetting() {
                         value={customGoalType}
                         onChange={e => setCustomGoalType(e.target.value)}
                         maxLength={50}
-                        placeholder="例如：商务谈判、旅游导览、学术演讲…"
+                        placeholder={t('goal_setup.custom_placeholder')}
                         className="w-full px-4 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-slate-800 text-sm focus:border-primary focus:ring-2 focus:ring-primary/20 outline-none"
                         autoFocus
                       />
@@ -524,7 +511,7 @@ export default function GoalSetting() {
 
                 <div>
                   <label className="block text-sm font-bold text-slate-900 mb-2">
-                    兴趣 / 学习重点 <span className="text-slate-400 font-normal text-xs">（选填）</span>
+                    {t('goal_setup.interests')} <span className="text-slate-400 font-normal text-xs">{t('goal_setup.optional')}</span>
                     <span className={`ml-1 text-xs float-right ${interests.length > 80 ? 'text-red-400' : 'text-slate-400'}`}>
                       {interests.length}/100
                     </span>
@@ -535,15 +522,15 @@ export default function GoalSetting() {
                     maxLength={100}
                     rows={2}
                     className="w-full px-4 py-3 rounded-xl border border-slate-200 bg-slate-50 text-slate-800 text-sm focus:border-primary focus:ring-2 focus:ring-primary/20 outline-none resize-none"
-                    placeholder="例如：出行旅游、职场表达、备考雅思…"
+                    placeholder={t('goal_setup.interests_placeholder')}
                   />
                 </div>
 
                 <div>
-                  <label className="block text-sm font-bold text-slate-900 mb-2">AI 导师音色</label>
+                  <label className="block text-sm font-bold text-slate-900 mb-2">{t('goal_setup.voice')}</label>
                   <TutorVoicePicker key={user?.id} user={user} omniVoice={selectedVoice} onOmniChange={setSelectedVoice} />
                 </div>
-                {error && <p className="text-red-500 text-sm text-center">{error}</p>}
+                {error && <p className="text-red-500 text-sm text-center">{t(error)}</p>}
               </div>
             )}
 
@@ -551,18 +538,18 @@ export default function GoalSetting() {
             {step === 5 && (
               <div className="bg-white rounded-3xl shadow-sm p-5 space-y-4">
                 <div>
-                  <h2 className="text-lg font-bold text-slate-900">练习场景</h2>
-                  <p className="text-xs text-slate-400 mt-0.5">AI 已为你生成 {scenarios.length} 个专属场景，可自由编辑</p>
+                  <h2 className="text-lg font-bold text-slate-900">{t('goal_setup.scenarios')}</h2>
+                  <p className="text-xs text-slate-400 mt-0.5">{t('goal_setup.generated_summary', { total: scenarios.length })}</p>
                 </div>
-                {error && <p className="text-red-500 text-sm">{error}</p>}
-                {success && <p className="text-green-600 text-sm font-medium">{success}</p>}
+                {error && <p className="text-red-500 text-sm">{t(error)}</p>}
+                {success && <p className="text-green-600 text-sm font-medium">{t(success)}</p>}
 
                 {editingScenario ? (
                   <div className="space-y-3">
                     <input value={editingScenario.title}
                       onChange={e => setEditingScenario({ ...editingScenario, title: e.target.value })}
                       className="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-sm focus:border-primary outline-none"
-                      placeholder="场景标题" />
+                      placeholder={t('qa_ui.scenario_title_label')} />
                     {editingScenario.tasks.map((task, i) => (
                       <div key={i} className="flex gap-2">
                         <span className="text-slate-400 text-sm w-5 pt-2.5">{i+1}.</span>
@@ -574,15 +561,15 @@ export default function GoalSetting() {
                             setEditingScenario({ ...editingScenario, tasks: t });
                           }}
                           className="flex-1 px-3 py-2 rounded-xl border border-slate-200 text-sm focus:border-primary outline-none"
-                          placeholder={`任务 ${i+1}`} />
+                          placeholder={t('goal_setup.task_number', { number: i + 1 })} />
                       </div>
                     ))}
                     <div className="flex gap-2 pt-1">
                       <button onClick={() => { setEditingScenario(null); setError(''); }}
-                        className="flex-1 py-2 rounded-xl border border-slate-200 text-sm text-slate-500">取消</button>
+                        className="flex-1 py-2 rounded-xl border border-slate-200 text-sm text-slate-500">{t('qa_ui.cancel')}</button>
                       <button onClick={handleSaveEdit}
                         className="flex-1 py-2 rounded-xl text-sm font-bold text-white"
-                        style={{ background: '#637FF1' }}>保存</button>
+                        style={{ background: '#637FF1' }}>{t('qa_ui.save')}</button>
                     </div>
                   </div>
                 ) : (
@@ -594,9 +581,9 @@ export default function GoalSetting() {
                           <h3 className="font-bold text-sm text-slate-900">{s.title}</h3>
                           <div className="flex gap-2 shrink-0">
                             <button onClick={() => setEditingScenario({ ...s, tasks: [...s.tasks] })}
-                              className="text-xs text-slate-400 hover:text-primary">编辑</button>
+                              className="text-xs text-slate-400 hover:text-primary">{t('qa_ui.edit')}</button>
                             <button onClick={() => handleRemoveScenario(s.id)}
-                              className="text-xs text-slate-400 hover:text-red-400">删除</button>
+                              className="text-xs text-slate-400 hover:text-red-400">{t('goal_setup.delete')}</button>
                           </div>
                         </div>
                         <ul className="space-y-0.5">

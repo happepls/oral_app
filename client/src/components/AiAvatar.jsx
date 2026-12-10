@@ -1,12 +1,13 @@
 import { useMemo } from "react";
 import { motion } from "motion/react";
+import { useTranslation } from 'react-i18next';
 import { GuajiMascot } from "./GuajiMascot";
 
 const STATUS_TEXT = {
-  idle: "等待中",
-  listening: "聆听中",
-  speaking: "回应中",
-  thinking: "思考中",
+  idle: 'ui_ai_waiting',
+  listening: 'ui_ai_listening',
+  speaking: 'ui_ai_speaking',
+  thinking: 'ui_ai_thinking',
 };
 
 const STATUS_COLOR = {
@@ -17,11 +18,12 @@ const STATUS_COLOR = {
 };
 
 export function AiAvatar({
-  name = "AI 导师",
+  name,
   status = "idle",
 }) {
+  const { t } = useTranslation();
   const color = STATUS_COLOR[status] || STATUS_COLOR.idle;
-  const text = STATUS_TEXT[status] || STATUS_TEXT.idle;
+  const text = t(STATUS_TEXT[status] || STATUS_TEXT.idle);
 
   const boxShadowAnim = useMemo(
     () => [
@@ -62,7 +64,7 @@ export function AiAvatar({
                   animate={{ scale: [1, 1.2, 1], opacity: [1, 0.6, 1] }}
                   transition={{ duration: 1.5, repeat: Infinity }}
                 />
-                <span style={{ fontWeight: 600, color: 'var(--foreground)', fontSize: 14 }}>{name}</span>
+                <span style={{ fontWeight: 600, color: 'var(--foreground)', fontSize: 14 }}>{name || t('ui_ai_tutor')}</span>
               </div>
               <span style={{
                 fontSize: 12, fontWeight: 500, padding: '2px 10px', borderRadius: 9999,
@@ -80,7 +82,7 @@ export function AiAvatar({
         style={{ position: 'absolute', bottom: -24, left: 0, right: 0, textAlign: 'center' }}
       >
         <p style={{ fontSize: 11, color: 'var(--foreground-subtle)' }}>
-          Powered by <span style={{ fontWeight: 600, color: 'var(--foreground-muted)' }}>Qwen3.5-Omni</span>
+          {t('ui_ai_powered_by', { model: 'Qwen3.5-Omni' })}
         </p>
       </motion.div>
     </div>

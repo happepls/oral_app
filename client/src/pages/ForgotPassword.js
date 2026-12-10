@@ -5,6 +5,7 @@ import { motion } from 'motion/react';
 import { ArrowLeft } from 'lucide-react';
 import { authAPI } from '../services/api';
 import LanguageSwitcher from '../components/LanguageSwitcher';
+import { validateAuthForm } from '../utils/authFormValidation';
 
 function ForgotPassword() {
   const navigate = useNavigate();
@@ -16,14 +17,16 @@ function ForgotPassword() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    setError('');
+    const validation = validateAuthForm(e.currentTarget);
+    setError(validation);
+    if (validation) return;
     setLoading(true);
     try {
       await authAPI.forgotPassword(email.trim());
       // 后端防枚举：无论邮箱是否存在都成功。统一显示「已发送」。
       setDone(true);
     } catch (err) {
-      setError(t('forgot_error'));
+      setError('forgot_error');
     } finally {
       setLoading(false);
     }
@@ -70,10 +73,10 @@ function ForgotPassword() {
               </button>
             </div>
           ) : (
-            <form onSubmit={handleSubmit} className="space-y-4">
+            <form onSubmit={handleSubmit} noValidate className="space-y-4">
               {error && (
                 <div className="bg-red-50 border border-red-200 text-red-600 px-4 py-3 rounded-xl text-sm">
-                  {error}
+                  {t(error)}
                 </div>
               )}
               <div>

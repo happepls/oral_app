@@ -2,7 +2,6 @@ import React, { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import { BrowserRouter as Router, Route, Routes, Navigate, useLocation } from 'react-router-dom';
 import PracticeTransition from './components/PracticeTransition';
 import { useTranslation } from 'react-i18next';
-import { GoogleOAuthProvider } from '@react-oauth/google';
 import { AuthProvider, useAuth } from './contexts/AuthContext';
 import { NotificationProvider } from './contexts/NotificationContext';
 import { TourProvider } from './contexts/TourContext';
@@ -70,11 +69,15 @@ const PageMetadata = () => {
     }
     if (schema) schema.setAttribute('type', isPublicHomepage ? 'application/ld+json' : 'application/json');
 
-    document.documentElement.lang = i18n.language === 'zh' ? 'zh-CN' : i18n.language;
-    document.title = isPublicHomepage ? t('landing_meta_title') : 'Guaji AI';
+    const language = i18n.resolvedLanguage || i18n.language;
+    document.documentElement.lang = language === 'zh' ? 'zh-CN' : language;
+    document.documentElement.removeAttribute('data-hide-homepage-fallback');
+    const title = isPublicHomepage ? t('landing_meta_title') : 'Guaji AI';
+    document.documentElement.dataset.appTitle = title;
+    document.title = title;
     const description = document.querySelector('meta[name="description"]');
     if (description && isPublicHomepage) description.setAttribute('content', t('landing_meta_description'));
-  }, [i18n.language, location.pathname, t]);
+  }, [i18n.language, i18n.resolvedLanguage, location.pathname, t]);
 
   return null;
 };
@@ -150,21 +153,19 @@ const AppRoutes = () => {
 
 function App() {
   return (
-    <GoogleOAuthProvider clientId={process.env.REACT_APP_GOOGLE_CLIENT_ID || ''}>
-      <AuthProvider>
-        <NotificationProvider>
-          <Router>
-            <TourProvider>
-              <div className="app-viewport bg-gray-50 dark:bg-gray-900 transition-colors duration-300">
-                <SupportChat />
-                <ProductAnalytics />
-                <AppRoutes />
-              </div>
-            </TourProvider>
-          </Router>
-        </NotificationProvider>
-      </AuthProvider>
-    </GoogleOAuthProvider>
+    <AuthProvider>
+      <NotificationProvider>
+        <Router>
+          <TourProvider>
+            <div className="app-viewport bg-gray-50 dark:bg-gray-900 transition-colors duration-300">
+              <SupportChat />
+              <ProductAnalytics />
+              <AppRoutes />
+            </div>
+          </TourProvider>
+        </Router>
+      </NotificationProvider>
+    </AuthProvider>
   );
 }
 

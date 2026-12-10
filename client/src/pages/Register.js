@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { validateAuthForm } from '../utils/authFormValidation';
 import { useAuth } from '../contexts/AuthContext';
 import LanguageSwitcher from '../components/LanguageSwitcher';
 import PhoneAuthForm from '../components/PhoneAuthForm';
@@ -28,26 +29,28 @@ function Register() {
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    setError('');
+    const validation = validateAuthForm(e.currentTarget);
+    setError(validation);
+    if (validation) return;
 
     if (formData.password !== formData.confirmPassword) {
-      setError(t('err_password_mismatch'));
+      setError('err_password_mismatch');
       return;
     }
     if (formData.password.length < 8) {
-      setError(t('err_password_min'));
+      setError('err_password_min');
       return;
     }
     if (!/[a-z]/.test(formData.password)) {
-      setError(t('err_password_lower'));
+      setError('err_password_lower');
       return;
     }
     if (!/[A-Z]/.test(formData.password)) {
-      setError(t('err_password_upper'));
+      setError('err_password_upper');
       return;
     }
     if (!/[0-9]/.test(formData.password)) {
-      setError(t('err_password_digit'));
+      setError('err_password_digit');
       return;
     }
 
@@ -60,7 +63,7 @@ function Register() {
     if (result.success) {
       navigate('/quick-experience');
     } else {
-      setError(result.message || t('err_register_default'));
+      setError(/already exists/i.test(result.message || '') ? 'err_register_email_exists' : 'err_register_default');
     }
   };
 
@@ -114,10 +117,10 @@ function Register() {
           </div>
 
           {mode === 'phone' ? <PhoneAuthForm idPrefix="register" registration onSuccess={() => navigate('/quick-experience')} /> : (
-          <form id="register-panel-email" role="tabpanel" aria-labelledby="register-tab-email" onSubmit={handleSubmit} className="space-y-4">
+          <form id="register-panel-email" role="tabpanel" aria-labelledby="register-tab-email" onSubmit={handleSubmit} noValidate className="space-y-4">
             {error && (
               <div role="alert" className="bg-red-50 border border-red-200 text-red-600 px-4 py-3 rounded-xl text-sm">
-                {error}
+                {t(error)}
               </div>
             )}
 

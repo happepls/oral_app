@@ -144,7 +144,7 @@ const RealTimeRecorder = forwardRef(({
   const startRecording = async () => {
     if (isStartingRef.current || isStoppingRef.current || recordingActiveRef.current) return;
     if (canStart && !canStart()) return;
-    if (!isConnected) { alert('AI 导师尚未连接，请稍后再试'); return; }
+    if (!isConnected) { alert(t('conversation_ui.tutor_disconnected')); return; }
 
     // Unlock playback in Safari's original gesture, before permission awaits.
     onBeforeStart?.();
@@ -211,11 +211,12 @@ const RealTimeRecorder = forwardRef(({
       cleanupAudioResources();
       isStartingRef.current = false;
       setShowControls(false);
-      let msg = '无法启动录音';
-      if (error.name === 'NotAllowedError') msg = '需要麦克风权限才能录音';
-      else if (error.name === 'NotFoundError') msg = '未找到麦克风设备';
-      else if (error.name === 'NotReadableError') msg = '麦克风被其他应用占用';
-      alert(msg);
+      const errorKeys = {
+        NotAllowedError: 'conversation_ui.mic_required',
+        NotFoundError: 'conversation_ui.mic_missing',
+        NotReadableError: 'conversation_ui.mic_busy',
+      };
+      alert(t(errorKeys[error.name] || 'conversation_ui.record_start_failed'));
     }
   };
 
@@ -325,7 +326,7 @@ const RealTimeRecorder = forwardRef(({
               whileTap={{ scale: 0.93 }}
               onClick={internalCancelRecording}
               className="w-12 h-12 bg-white border border-gray-200 rounded-2xl flex items-center justify-center shadow-md hover:border-red-300 hover:bg-red-50 transition-colors shrink-0"
-              title="取消"
+              title={t('qa_ui.cancel')}
             >
               <X className="w-5 h-5 text-red-400" />
             </motion.button>
@@ -337,7 +338,7 @@ const RealTimeRecorder = forwardRef(({
               onClick={stopRecording}
               className="w-12 h-12 rounded-2xl flex items-center justify-center shadow-md transition-colors shrink-0"
               style={{ background: 'linear-gradient(135deg, #637FF1, #a47af6)' }}
-              title="发送"
+              title={t('conversation_ui.send_recording')}
             >
               <Send className="w-5 h-5 text-white" />
             </motion.button>
@@ -387,7 +388,7 @@ const RealTimeRecorder = forwardRef(({
       </AnimatePresence>
 
       {isRecording && showControls && (
-        <p className="text-xs text-gray-400 text-center">点击取消或发送</p>
+        <p className="text-xs text-gray-400 text-center">{t('conversation_ui.cancel_or_send')}</p>
       )}
     </div>
   );

@@ -3,6 +3,7 @@ import { render, screen } from '@testing-library/react';
 import { createInstance } from 'i18next';
 import { I18nextProvider } from 'react-i18next';
 import { PracticeReport } from './PracticeReport';
+import zh from '../i18n/locales/zh.json';
 
 jest.mock('motion/react', () => {
   const React = jest.requireActual('react');
@@ -23,8 +24,8 @@ const pendingText = 'Assessment is pending; no score is available yet.';
 function renderReport(analysis, extra = {}) {
   const i18n = createInstance();
   i18n.init({
-    lng: 'en', fallbackLng: 'en', initImmediate: false, showSupportNotice: false,
-    resources: { en: { translation: { practiceReport: { assessmentPending: pendingText } } } },
+    lng: 'zh', fallbackLng: 'zh', initImmediate: false, showSupportNotice: false,
+    resources: { zh: { translation: { ...zh, 'practiceReport.assessmentPending': pendingText } } },
     interpolation: { escapeValue: false },
   });
   return render(

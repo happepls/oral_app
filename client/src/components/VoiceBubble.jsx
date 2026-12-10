@@ -1,6 +1,8 @@
 import { useMemo } from 'react';
+import { useTranslation } from 'react-i18next';
 
 export function VoiceBubble({ duration = '3.4s', dark = false, bars = 24, accent, onPlay }) {
+  const { t } = useTranslation();
   const c = accent || 'var(--primary)';
   const heights = useMemo(
     () => Array.from({ length: bars }, (_, i) => 4 + Math.abs(Math.sin(i * 1.7)) * 14 + i % 3 * 2),
@@ -8,7 +10,7 @@ export function VoiceBubble({ duration = '3.4s', dark = false, bars = 24, accent
   );
   return (
     <div style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '4px 0' }}>
-      <button onClick={onPlay} style={{
+      <button onClick={onPlay} aria-label={t('conversation_ui.play')} style={{
         width: 30, height: 30, borderRadius: '50%', background: c,
         border: 'none', color: '#fff', cursor: 'pointer', fontSize: 11, padding: 0,
         display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0

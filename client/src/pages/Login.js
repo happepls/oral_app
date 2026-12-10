@@ -1,10 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
-import { GoogleLogin } from '@react-oauth/google';
+import GoogleSignInButton from '../components/GoogleSignInButton';
 import { useAuth } from '../contexts/AuthContext';
 import LanguageSwitcher from '../components/LanguageSwitcher';
 import PhoneAuthForm from '../components/PhoneAuthForm';
+import { validateAuthForm } from '../utils/authFormValidation';
 import { motion } from 'motion/react';
 import { ArrowLeft, Eye, EyeOff } from 'lucide-react';
 
@@ -22,7 +23,7 @@ function Login() {
   const [password, setPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState(searchParams.get('reason') === 'session_revoked'
-    ? t('session_revoked_notice', '已在其他设备登录，当前登录已退出。Pro 最多同时登录两台设备。') : '');
+    ? 'session_revoked_notice' : '');
 
   const googleContainerRef = useRef(null);
   const emailSubmitRef = useRef(null);
@@ -58,27 +59,29 @@ function Login() {
     pt: 'pt_BR',
     ru: 'ru',
     zh: 'zh_CN',
-  }[i18n.language?.split('-')[0]] || 'zh_CN';
+  }[(i18n.resolvedLanguage || i18n.language)?.split('-')[0]] || 'zh_CN';
 
-  const handleGoogleSuccess = async (credentialResponse) => {
-    const result = await loginWithGoogle(credentialResponse.credential);
+  const handleGoogleSuccess = async (credential) => {
+    const result = await loginWithGoogle(credential);
     if (result.success) {
       navigate(loginDestination);
     } else {
-      setError(result.message || t('login_google_fail'));
+      setError('login_google_fail');
     }
   };
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    setError('');
+    const validation = validateAuthForm(e.currentTarget);
+    setError(validation);
+    if (validation) return;
     const result = await login({ email, password });
     if (result.success) {
       navigate(loginDestination);
     } else if (result.code === 'invalid_credentials') {
-      setError(t('login_invalid_credentials'));
+      setError('login_invalid_credentials');
     } else {
-      setError(result.message || t('login_fail'));
+      setError('login_fail');
     }
   };
 
@@ -142,12 +145,12 @@ function Login() {
 
           {error && (
             <div id="login-error" role="alert" aria-live="assertive" className="mb-4 bg-red-50 border border-red-200 text-red-600 px-4 py-3 rounded-xl text-sm">
-              {error}
+              {t(error)}
             </div>
           )}
 
           {mode === 'email' ? (
-            <form id="login-panel-email" role="tabpanel" aria-labelledby="login-tab-email" onSubmit={handleSubmit} className="space-y-4">
+            <form id="login-panel-email" role="tabpanel" aria-labelledby="login-tab-email" noValidate onSubmit={handleSubmit} className="space-y-4">
               <div>
                 <label htmlFor="login-email" className="block text-sm font-medium text-slate-700 dark:text-slate-300 mb-1.5">
                   {t('email_label')}
@@ -235,13 +238,10 @@ function Login() {
               <hr className="flex-1 border-slate-200 dark:border-slate-700" />
             </div>
             <div ref={googleContainerRef} className="flex w-full justify-center overflow-hidden">
-              <GoogleLogin
+              <GoogleSignInButton
                 onSuccess={handleGoogleSuccess}
-                onError={() => setError(t('login_google_fail'))}
-                useOneTap={false}
-                text="signin_with"
-                shape="rectangular"
-                logo_alignment="left"
+                onError={() => setError('login_google_fail')}
+                label={t('login_google_label')}
                 locale={googleLocale}
                 width={String(googleButtonWidth)}
               />

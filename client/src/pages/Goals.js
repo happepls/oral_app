@@ -10,6 +10,7 @@ import TutorVoicePicker from '../components/TutorVoicePicker';
 import { useTranslation } from 'react-i18next';
 import GoalScenarioEditor from '../components/GoalScenarioEditor';
 import { publishGoalScenariosUpdate } from '../utils/goalScenarios';
+import { languageLabel } from '../constants/languages';
 
 function getGoalProgress(goal) {
   if (!goal?.scenarios?.length) return { completed: 0, total: 0, pct: 0 };
@@ -21,11 +22,21 @@ function getGoalProgress(goal) {
 }
 
 function GoalCard({ goal, isActive, onPractice, onArchive, onRestore, onDelete, onEdit, operating, index }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { completed, total, pct } = getGoalProgress(goal);
   const [expanded, setExpanded] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const visibleScenarios = expanded ? goal.scenarios : (goal.scenarios || []).slice(0, 3);
+  const language = languageLabel(goal.target_language, i18n.resolvedLanguage);
+  const level = t(`goal_setup.level_${goal.target_level}`, { defaultValue: goal.target_level || '' });
+  const focus = t(`goal_setup.type_${goal.type}`, { defaultValue: goal.type || '' });
+  // Older goals store the wizard's generated label as a Chinese template.
+  // Match the original format exactly so a user's own description stays intact.
+  const legacyDescription = `${goal.target_language} ${String(goal.type || '').replace(/_/g, ' ')} 练习`;
+  const generatedDescription = `${goal.target_language} ${goal.type} 练习`;
+  const description = goal.type && [legacyDescription, generatedDescription].includes(goal.description)
+    ? t('goal_setup.description', { language, focus })
+    : goal.description || `${language} ${level}`.trim();
 
   return (
     <motion.div
@@ -38,11 +49,11 @@ function GoalCard({ goal, isActive, onPractice, onArchive, onRestore, onDelete, 
       <div className="flex items-start justify-between mb-3">
         <div className="flex-1 min-w-0 pr-2">
           <p className="font-semibold text-slate-900 dark:text-white text-sm leading-snug mb-1 truncate">
-            {goal.description || `${goal.target_language} ${goal.target_level}`}
+            {description}
           </p>
           <div className="flex items-center gap-2 flex-wrap">
             <span className="text-xs text-slate-500 dark:text-slate-400">
-              {goal.target_language} · {goal.target_level}
+              {language} · {level}
             </span>
             <span
               className={`text-xs px-2 py-0.5 rounded-full font-medium ${
@@ -202,7 +213,7 @@ function Goals() {
       } catch (e) {
         if (controller.signal.aborted) return;
         console.error('Goals load error:', e);
-        setOperationError(e.message || t('qa_ui.goal_operation_failed', '操作失败，请重试'));
+        setOperationError('qa_ui.goal_operation_failed');
       } finally {
         if (!controller.signal.aborted) setLoading(false);
       }
@@ -259,7 +270,7 @@ function Goals() {
           .map(item => item.id === result.active_goal_id ? { ...item, status: 'active' } : item));
       }
     } catch (error) {
-      setOperationError(error.message || t('qa_ui.goal_operation_failed', '操作失败，请重试'));
+      setOperationError('qa_ui.goal_operation_failed');
     } finally {
       setOperatingGoalId(null);
     }
@@ -326,7 +337,7 @@ function Goals() {
           {operationSuccess && <p role="status" className="mb-3 rounded-xl bg-emerald-50 px-3 py-2 text-sm text-emerald-800">{operationSuccess}</p>}
           {operationError && (
             <p role="alert" className="mb-3 rounded-xl bg-red-50 dark:bg-red-900/20 px-3 py-2 text-sm text-red-600">
-              {operationError}
+              {t(operationError)}
             </p>
           )}
           {/* Active Goals */}

@@ -57,7 +57,7 @@ export default function GoalScenarioEditor({ goal, nativeLanguage, onClose, onSa
       if (Object.keys(generatedErrors).length || scenarios.some(item => item.title.trim() === generated.title.trim())) throw new Error(t('qa_ui.scenario_generate_failed'));
       setScenarios(candidate); setErrors({});
     } catch (err) {
-      if (!controller.signal.aborted && mountedRef.current) setError(err.message || t('qa_ui.scenario_generate_failed'));
+      if (!controller.signal.aborted && mountedRef.current) setError('qa_ui.scenario_generate_failed');
     } finally {
       if (requestRef.current === controller) requestRef.current = null;
       if (mountedRef.current) setGenerating(null);
@@ -77,7 +77,7 @@ export default function GoalScenarioEditor({ goal, nativeLanguage, onClose, onSa
       if (mountedRef.current) onSaved(result.goal);
     } catch (err) {
       if (mountedRef.current) {
-        setError(err.message || t('qa_ui.scenario_save_failed'));
+        setError('qa_ui.scenario_save_failed');
         setErrors(Object.fromEntries((err.fields || []).map(field => [String(field.field).replace(/\[(\d+)\]/g, '.$1'), field.message])));
       }
     } finally {
@@ -128,7 +128,7 @@ export default function GoalScenarioEditor({ goal, nativeLanguage, onClose, onSa
           {fieldError('scenarios')}
           {changedProgress.length > 0 && <p role="status" className="rounded-xl bg-amber-50 text-amber-900 p-3 text-sm">{t('qa_ui.scenario_progress_warning', { titles: changedProgress.map(row => row.title).join('、') })}</p>}
           {generating !== null && <p role="status" className="text-sm text-primary">{t('qa_ui.scenario_generating')}</p>}
-          {error && <p role="alert" className="rounded-xl bg-red-50 text-red-700 p-3 text-sm">{error}</p>}
+          {error && <p role="alert" className="rounded-xl bg-red-50 text-red-700 p-3 text-sm">{t(error)}</p>}
         </div>
         <footer className="flex justify-end gap-2 border-t border-slate-100 dark:border-slate-700 p-4 shrink-0">
           <button type="button" className={`${buttonClass} border border-slate-300`} disabled={saving} onClick={close}>{t('qa_ui.scenario_cancel')}</button>

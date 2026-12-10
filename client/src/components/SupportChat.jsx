@@ -36,7 +36,8 @@ function protectDocumentTitle() {
   const titleNode = document.querySelector('title');
   if (!titleNode) return;
   window.__tawkTitleObserver = new MutationObserver(() => {
-    if (document.title !== appTitle) document.title = appTitle;
+    const expected = document.documentElement.dataset.appTitle || appTitle;
+    if (document.title !== expected) document.title = expected;
   });
   window.__tawkTitleObserver.observe(titleNode, { childList: true, characterData: true, subtree: true });
 }

@@ -14,6 +14,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import { Trophy } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { getScenarioDisplayTitle } from '../utils/scenarioDisplay';
+import { languageLabel } from '../constants/languages';
 import { calcScenarioProgress, getScenarioPracticeStatus } from '../utils/scenarioProgress';
 import { validateGoalAccess } from '../utils/validateGoalAccess';
 
@@ -40,7 +41,7 @@ function getEmoji(title) {
 }
 
 // --- Fallback 场景生成（保持不变）---
-const generateScenarios = (language, interestsStr) => {
+const generateScenarios = (interestsStr) => {
   const templates = {
     Business: [
       { title: '商务自我介绍', tasks: ['介绍你的职位和公司', '询问对方公司信息', '交换名片'] },
@@ -83,7 +84,11 @@ const generateScenarios = (language, interestsStr) => {
   const lc = (interestsStr || '').toLowerCase();
   if (lc.includes('business') || lc.includes('商')) cat = 'Business';
   else if (lc.includes('travel') || lc.includes('旅')) cat = 'Travel';
-  return [...templates[cat]].slice(0, 10);
+  const copyGroup = { Business: 'business', Travel: 'travel', 'Daily Life': 'daily' }[cat];
+  return templates[cat].map((scenario, index) => ({
+    ...scenario,
+    displayCopy: `discovery_fallback.${copyGroup}_${index + 1}`,
+  }));
 };
 
 // --- 辅助函数 ---
@@ -351,7 +356,7 @@ function Discovery() {
         if (goalRes.goal.scenarios?.length > 0) {
           setScenarios(goalRes.goal.scenarios);
         } else {
-          setScenarios(generateScenarios(goalRes.goal.target_language, goalRes.goal.interests));
+          setScenarios(generateScenarios(goalRes.goal.interests));
         }
 
         // The goal is sufficient to use the dashboard. Each optional resource
@@ -631,7 +636,7 @@ function Discovery() {
     if (prev !== null && unlockedCount > prev) {
       const newScenario = scenarios[unlockedCount - 1];
       if (newScenario) {
-        setUnlockToast({ title: newScenario.title, emoji: getEmoji(newScenario.title) });
+        setUnlockToast({ scenario: newScenario, index: unlockedCount - 1, emoji: getEmoji(newScenario.title) });
         const timer = setTimeout(() => setUnlockToast(null), 3500);
         prevUnlockedCountRef.current = unlockedCount;
         return () => clearTimeout(timer);
@@ -647,11 +652,18 @@ function Discovery() {
     const cardState = getScenarioCardState(s, unlocked, pct);
     // image_url 优先来自后端 scenario 数据（若曾持久化），否则用懒加载 state
     const imageUrl = s.image_url || scenarioImages[s.title] || '';
-    const displayTitle = getScenarioDisplayTitle(s.title, i, i18n.resolvedLanguage || i18n.language);
+    const displayTitle = s.displayCopy
+      ? t(`${s.displayCopy}.title`)
+      : getScenarioDisplayTitle(s.title, i, i18n.resolvedLanguage || i18n.language);
     return { ...s, displayTitle, pct, practiceStatus, unlocked, cardState, difficulty: getDifficulty(i), emoji: getEmoji(s.title), imageUrl, index: i };
-  }), [scenarios, activeGoal, scenarioImages, i18n.resolvedLanguage, i18n.language]);
+  }), [scenarios, activeGoal, scenarioImages, i18n.resolvedLanguage, i18n.language, t]);
 
   const continueScenario = enrichedScenarios.find(s => s.unlocked && s.pct < 100);
+  const goalLanguage = languageLabel(activeGoal?.target_language, i18n.resolvedLanguage);
+  const goalLevel = activeGoal?.target_level
+    ? t(`goal_setup.level_${activeGoal.target_level}`, { defaultValue: activeGoal.target_level })
+    : '';
+  const goalDetails = [goalLanguage, goalLevel].filter(Boolean).join(' · ');
 
   // 懒加载已解锁场景的 AI 配图：一次只取一张（节流），sessionStorage 跨页缓存，
   // 失败/超时静默回退 emoji。锁定卡不生成，省文生图成本。
@@ -827,7 +839,11 @@ function Discovery() {
               maxWidth: '90%',
             }}>
             <span aria-hidden="true" style={{ fontSize: 22 }}>{unlockToast.emoji || '🎉'}</span>
-            <span>{t('qa_ui.unlock_toast', { title: unlockToast.title })}</span>
+            <span>{t('qa_ui.unlock_toast', {
+              title: unlockToast.scenario.displayCopy
+                ? t(`${unlockToast.scenario.displayCopy}.title`)
+                : getScenarioDisplayTitle(unlockToast.scenario.title, unlockToast.index, i18n.resolvedLanguage || i18n.language),
+            })}</span>
           </motion.div>
         )}
       </AnimatePresence>
@@ -962,7 +978,7 @@ function Discovery() {
               {continueScenario?.displayTitle || t(overallProgress === 100 ? 'qa_ui.all_scenarios_done' : activeGoal ? 'discovery_choose_scene' : 'discovery_create_goal')}
             </h1>
             <p className="mt-2 text-sm text-slate-600 dark:text-slate-300">
-              {activeGoal ? `${activeGoal.target_language} · ${activeGoal.target_level}` : t('discovery_goal_hint')}
+              {goalDetails || t('discovery_goal_hint')}
             </p>
             <button type="button" onFocus={() => { import('../components/PracticeTransitionAccent').catch(() => {}); }} onMouseEnter={() => { import('../components/PracticeTransitionAccent').catch(() => {}); }} className="mt-5 min-h-12 w-full rounded-xl bg-primary px-6 py-3 font-semibold text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 focus-visible:ring-offset-2 sm:w-auto"
               onClick={() => continueScenario ? handleScenarioClick(continueScenario) : overallProgress === 100 || !activeGoal ? navigate('/goal-setting') : document.querySelector('[data-tour="scenario-card"]')?.scrollIntoView({ behavior: 'instant' })}>
@@ -977,7 +993,7 @@ function Discovery() {
             <div>
               <h2 className="text-lg font-bold text-slate-900 dark:text-white">{t('qa_ui.scenario_practice')}</h2>
               {activeGoal && (
-                <p className="text-xs text-slate-400">{activeGoal.target_language} · {activeGoal.target_level}</p>
+                <p className="text-xs text-slate-400">{goalDetails}</p>
               )}
             </div>
             <span className="text-xs text-slate-400 bg-slate-100 dark:bg-slate-800 px-2 py-1 rounded-lg">
@@ -1008,7 +1024,9 @@ function Discovery() {
                 emoji={s.emoji}
                 imageUrl={s.imageUrl}
                 description={
-                  s.tasks?.[0]
+                  s.displayCopy
+                    ? t(`${s.displayCopy}.task`)
+                    : s.tasks?.[0]
                     ? (typeof s.tasks[0] === 'object'
                         ? (s.tasks[0].text || s.tasks[0].description || '')
                         : String(s.tasks[0]))

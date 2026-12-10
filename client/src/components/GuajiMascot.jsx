@@ -80,7 +80,7 @@ export function GuajiMascot({
       }}>
         <img
           src={svgPath}
-          alt="mascot"
+          alt=""
           style={IMG_STYLE}
         />
       </div>

@@ -1,4 +1,5 @@
-import React, { useState, useRef, useEffect, useMemo } from 'react';
+import React, { useState, useRef, useEffect, useMemo, useCallback } from 'react';
+import { useTranslation } from 'react-i18next';
 
 /**
  * 国家区号下拉。全量 ISO 国家拨号码列表 —— 任何国家的用户都能选到自己的区号登录。
@@ -6,7 +7,7 @@ import React, { useState, useRef, useEffect, useMemo } from 'react';
  * 提交时由父组件拼接成 E.164（dialCode + localNumber）。
  *
  * 含搜索框：按国家名（本地化 / 英文）或区号即时过滤，便于在长列表中快速定位。
- * 国家名按当前 UI 语言本地化（i18n key: country_<iso2>），无 key 时回退英文名。
+ * 国家名优先使用产品词库，其他国家使用当前界面语言的 Intl 地区名。
  */
 export const COUNTRIES = [
   { iso2: 'AF', dial: '+93', flag: '🇦🇫', en: 'Afghanistan' },
@@ -186,7 +187,8 @@ export const COUNTRIES = [
 
 export const DEFAULT_COUNTRY = COUNTRIES.find((c) => c.iso2 === 'CN') || COUNTRIES[0];
 
-function CountryCodeSelect({ value, onChange, disabled, t }) {
+function CountryCodeSelect({ value, onChange, disabled }) {
+  const { t, i18n } = useTranslation();
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const ref = useRef(null);
@@ -194,10 +196,11 @@ function CountryCodeSelect({ value, onChange, disabled, t }) {
 
   const current = COUNTRIES.find((c) => c.iso2 === value) || DEFAULT_COUNTRY;
 
-  const label = (c) => {
-    const key = `country_${c.iso2.toLowerCase()}`;
-    return t && t(key) !== key ? t(key) : c.en;
-  };
+  const locale = i18n.resolvedLanguage || i18n.language;
+  const regionNames = useMemo(() => new Intl.DisplayNames(locale, { type: 'region', fallback: 'none' }), [locale]);
+  const label = useCallback(c => t(`country_${c.iso2.toLowerCase()}`, {
+    defaultValue: regionNames.of(c.iso2) || c.en,
+  }), [t, regionNames]);
 
   // 过滤：按本地化名 / 英文名 / 区号匹配
   const filtered = useMemo(() => {
@@ -209,8 +212,7 @@ function CountryCodeSelect({ value, onChange, disabled, t }) {
       c.dial.replace('+', '').includes(q.replace('+', '')) ||
       c.iso2.toLowerCase().includes(q)
     );
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [query, t]);
+  }, [query, label]);
 
   // 点击外部关闭
   useEffect(() => {
@@ -257,14 +259,14 @@ function CountryCodeSelect({ value, onChange, disabled, t }) {
               type="text"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder={t && t('country_search') !== 'country_search' ? t('country_search') : 'Search country or code'}
+              placeholder={t('country_search')}
               className="w-full px-3 py-2 text-sm rounded-lg border border-slate-200 dark:border-slate-600 bg-slate-50 dark:bg-slate-700 text-slate-900 dark:text-white outline-none focus:border-primary"
             />
           </div>
           <ul role="listbox" className="max-h-64 overflow-y-auto py-1">
             {filtered.length === 0 && (
               <li className="px-3 py-3 text-sm text-slate-400 text-center">
-                {t && t('country_no_match') !== 'country_no_match' ? t('country_no_match') : 'No match'}
+                {t('country_no_match')}
               </li>
             )}
             {filtered.map((c) => (

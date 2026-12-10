@@ -168,7 +168,7 @@ function Subscription() {
           description: data.description
         });
       } else {
-        setPromoError(data?.error || t('qa_ui.subscription_promo_invalid'));
+        setPromoError(t('qa_ui.subscription_promo_invalid'));
         setPromoApplied(null);
       }
     } catch (error) {

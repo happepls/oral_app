@@ -6,6 +6,7 @@ import { I18nextProvider, initReactI18next } from 'react-i18next';
 import AuthContext from '../src/contexts/AuthContext';
 import Landing from '../src/pages/Landing';
 import zh from '../src/i18n/locales/zh.json';
+export { SUPPORTED_LANGS } from '../src/i18n/languages';
 
 export default async function renderHomepage() {
   const i18n = createInstance();

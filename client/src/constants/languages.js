@@ -45,3 +45,24 @@ export const LANGUAGES = [
 ];
 
 export default LANGUAGES;
+
+const LANGUAGE_CODES = {
+  Chinese: 'zh', English: 'en', Japanese: 'ja', Korean: 'ko', French: 'fr', Spanish: 'es',
+  German: 'de', Portuguese: 'pt', Russian: 'ru', Italian: 'it', Thai: 'th', Indonesian: 'id',
+  Arabic: 'ar', Vietnamese: 'vi', Turkish: 'tr', Finnish: 'fi', Polish: 'pl', Hindi: 'hi',
+  Dutch: 'nl', Czech: 'cs', Urdu: 'ur', Filipino: 'fil', Swedish: 'sv', Danish: 'da',
+  Hebrew: 'he', Icelandic: 'is', Malay: 'ms', Norwegian: 'no', Persian: 'fa',
+};
+
+export function getLanguageLabel(language, locale = 'zh') {
+  if (locale.startsWith('zh')) return language.labelZh;
+  return new Intl.DisplayNames(locale, { type: 'language' }).of(LANGUAGE_CODES[language.value]);
+}
+
+export function languageLabel(value, locale) {
+  const raw = String(value || '').trim();
+  const normalized = raw.toLowerCase().split(/[-_]/)[0];
+  const language = LANGUAGES.find(item => item.value.toLowerCase() === normalized ||
+    LANGUAGE_CODES[item.value] === normalized || item.label === raw);
+  return language ? getLanguageLabel(language, locale) : raw;
+}

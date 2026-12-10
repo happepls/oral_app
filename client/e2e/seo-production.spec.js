@@ -1,6 +1,16 @@
 const { test, expect } = require('@playwright/test');
 const AxeBuilder = require('@axe-core/playwright').default;
 
+test('a saved English preference hides Chinese prerendered copy before React starts', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('ui_language', 'en'));
+  await page.route(/\/static\/js\/.*\.js(?:\?.*)?$/, route => route.abort());
+  await page.goto('/');
+
+  await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+  await expect(page.locator('#root[data-prerendered-homepage]')).toBeHidden();
+  await expect(page).toHaveTitle('Guaji AI');
+});
+
 test('homepage has visible brand, FAQ, contact and navigation without JavaScript', async ({ browser, baseURL }, testInfo) => {
   const context = await browser.newContext({ javaScriptEnabled: false, viewport: testInfo.project.use.viewport });
   try {
@@ -40,7 +50,7 @@ test('React keeps one homepage and localized contact while pricing remains pendi
   await expect(page.locator('h1')).toHaveCount(1);
   await expect(page.getByRole('progressbar')).toHaveCount(0);
   await page.evaluate(dark => document.documentElement.classList.toggle('dark', dark), testInfo.project.use.colorScheme === 'dark');
-  const picker = page.getByLabel('Switch language / 切换语言');
+  const picker = page.locator('nav select');
   for (const language of ['en', 'ja', 'es', 'fr', 'ko', 'de', 'pt', 'ru', 'zh']) {
     await picker.selectOption(language);
     await expect(page).toHaveTitle(/Guaji AI.*guajiguaji/);

@@ -38,7 +38,7 @@ function ProfileAction({ icon: Icon, label, value, onClick, chevron = true, role
 }
 
 function Profile() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const navigate = useNavigate();
   const { user, logout, refreshProfile } = useAuth();
   const feedbackTriggerRef = useRef(null);
@@ -295,7 +295,7 @@ function Profile() {
             />
             {subscriptionState === 'error' && <p role="status" className="px-2 text-sm text-amber-800 dark:text-amber-300">{t('qa_ui.subscription_status_unavailable')}</p>}
             {(subscription?.billingSource || user?.billing_source) === 'prepaid' && (
-              <p className="px-2 text-sm text-slate-600 dark:text-slate-300">{t('qa_ui.prepaid_expires', { date: new Date(subscription?.prepaidExpiresAt || user?.prepaid_expires_at).toLocaleString() })}</p>
+              <p className="px-2 text-sm text-slate-600 dark:text-slate-300">{t('qa_ui.prepaid_expires', { date: new Date(subscription?.prepaidExpiresAt || user?.prepaid_expires_at).toLocaleString(i18n.resolvedLanguage) })}</p>
             )}
 
             <div className="rounded-2xl border border-slate-100 bg-white p-4 shadow-brand dark:border-slate-700 dark:bg-slate-800">

@@ -46,10 +46,10 @@ export default function Onboarding() {
       if (result.success) {
         navigate('/goal-setting');
       } else {
-        setError(result.message || t('err_onboarding_default'));
+        setError('err_onboarding_default');
       }
     } catch (err) {
-      setError(err.message || t('err_onboarding_default'));
+      setError('err_onboarding_default');
     } finally {
       setSaving(false);
     }
@@ -116,7 +116,7 @@ export default function Onboarding() {
 
               <div className="bg-white dark:bg-slate-800 rounded-3xl p-6 shadow-brand border border-slate-100 dark:border-slate-700 space-y-5">
                 {error && (
-                  <div className="bg-red-50 border border-red-200 text-red-600 px-4 py-3 rounded-xl text-sm">{error}</div>
+                  <div className="bg-red-50 border border-red-200 text-red-600 px-4 py-3 rounded-xl text-sm">{t(error)}</div>
                 )}
 
                 {/* 昵称 */}

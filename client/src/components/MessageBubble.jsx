@@ -1,6 +1,7 @@
 import { Languages } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import { useState, useEffect } from "react";
+import { useTranslation } from 'react-i18next';
 import { GuajiAvatar } from "./GuajiAvatar";
 import { VoiceBubble } from "./VoiceBubble";
 
@@ -16,6 +17,7 @@ export function MessageBubble({
   audioDuration,
   onPlayAudio,
 }) {
+  const { t } = useTranslation();
   const isUser = type === "user";
   const [isTranslationVisible, setIsTranslationVisible] = useState(showTranslation);
 
@@ -70,7 +72,7 @@ export function MessageBubble({
                   }}
                 >
                   <Languages style={{ width: 12, height: 12 }} />
-                  <span>{isTranslationVisible ? "隐藏翻译" : "显示翻译"}</span>
+                  <span>{t(isTranslationVisible ? 'conversation_ui.hide_translation' : 'conversation_ui.show_translation')}</span>
                 </motion.button>
               )}
             </>

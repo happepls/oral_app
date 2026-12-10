@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useTranslation } from 'react-i18next';
 import BottomNav from '../components/BottomNav';
 import { userAPI } from '../services/api';
 import { motion } from 'motion/react';
@@ -19,21 +19,6 @@ const ACHIEVEMENT_ICONS = {
   actor: '🎭',
 };
 
-const ACHIEVEMENT_NAMES = {
-  first_steps: 'First Steps',
-  bookworm: 'Bookworm',
-  scholar: 'Scholar',
-  master: 'Master',
-  getting_started: 'Getting Started',
-  dedicated: 'Dedicated',
-  unstoppable: 'Unstoppable',
-  legend: 'Legend',
-  conversation_starter: 'Conversation Starter',
-  perfect_score: 'Perfect Score',
-  polyglot: 'Polyglot',
-  actor: 'Actor',
-};
-
 const ACHIEVEMENT_CATEGORIES = {
   Learning: {
     icon: '📚',
@@ -50,7 +35,7 @@ const ACHIEVEMENT_CATEGORIES = {
 };
 
 function Achievements() {
-  const navigate = useNavigate();
+  const { t, i18n } = useTranslation();
   const [achievements, setAchievements] = useState([]);
   const [stats, setStats] = useState({ unlocked: 0, total: 0 });
   const [loading, setLoading] = useState(true);
@@ -98,7 +83,7 @@ function Achievements() {
         <div className="flex flex-col items-center gap-3">
           <div className="w-10 h-10 rounded-full border-4 border-t-transparent animate-spin"
             style={{ borderColor: '#637FF1', borderTopColor: 'transparent' }} />
-          <p className="text-sm text-slate-400">加载中...</p>
+          <p className="text-sm text-slate-400">{t('qa_ui.loading')}</p>
         </div>
       </div>
     );
@@ -110,7 +95,7 @@ function Achievements() {
       <header className="px-5 pt-5 pb-2">
         <div className="flex items-center justify-between">
           <div>
-            <h1 className="text-2xl font-bold text-slate-900 dark:text-white">Achievements 🏆</h1>
+            <h1 className="text-2xl font-bold text-slate-900 dark:text-white">{t('achievements.title')} 🏆</h1>
           </div>
         </div>
 
@@ -118,7 +103,7 @@ function Achievements() {
         <div className="mt-3">
           <div className="flex items-center justify-between mb-2">
             <span className="text-sm font-semibold text-slate-900 dark:text-white">
-              {stats.unlocked} of {stats.total} unlocked
+              {t('achievements.unlocked', { unlocked: stats.unlocked, total: stats.total })}
             </span>
             <span className="text-xs text-slate-500">
               {Math.round((stats.unlocked / stats.total) * 100)}%
@@ -141,7 +126,7 @@ function Achievements() {
         {featuredAchievement && (
           <section>
             <h2 className="text-sm font-semibold text-slate-500 dark:text-slate-400 mb-2 uppercase tracking-wide">
-              Next Target
+              {t('achievements.next')}
             </h2>
             <motion.div
               initial={{ y: 20, opacity: 0 }}
@@ -158,15 +143,15 @@ function Achievements() {
                     {ACHIEVEMENT_ICONS[featuredAchievement.id] || '🎯'}
                   </div>
                   <h3 className="text-lg font-bold text-slate-900 dark:text-white mb-1">
-                    {ACHIEVEMENT_NAMES[featuredAchievement.id] || featuredAchievement.id}
+                    {t(`achievements.name.${featuredAchievement.id}`, { defaultValue: featuredAchievement.id })}
                   </h3>
                   <p className="text-xs text-slate-600 dark:text-slate-400">
-                    {featuredAchievement.description || 'Keep working to unlock this achievement'}
+                    {t([`achievements.description.${featuredAchievement.id}`, 'achievements.keep_working'])}
                   </p>
                   {featuredAchievement.progress && (
                     <div className="mt-3">
                       <div className="flex items-center justify-between mb-1">
-                        <span className="text-xs text-slate-500">Progress</span>
+                        <span className="text-xs text-slate-500">{t('qa_ui.scenario_progress')}</span>
                         <span className="text-xs font-semibold text-slate-700 dark:text-slate-300">
                           {featuredAchievement.progress}%
                         </span>
@@ -192,7 +177,7 @@ function Achievements() {
         {Object.entries(ACHIEVEMENT_CATEGORIES).map(([category, { icon, achievements: achIds }]) => (
           <section key={category}>
             <h2 className="text-sm font-semibold text-slate-500 dark:text-slate-400 mb-2 uppercase tracking-wide">
-              {icon} {category}
+              {icon} {t(`achievements.category.${category}`)}
             </h2>
             <div className="grid grid-cols-2 gap-3">
               {achIds.map(achId => {
@@ -214,14 +199,14 @@ function Achievements() {
                       {ACHIEVEMENT_ICONS[achId] || '🎯'}
                     </div>
                     <h3 className="text-xs font-bold text-slate-900 dark:text-white mb-1 line-clamp-2">
-                      {ACHIEVEMENT_NAMES[achId] || achId}
+                      {t(`achievements.name.${achId}`)}
                     </h3>
                     {isUnlocked && achData?.unlocked_date ? (
                       <p className="text-xs text-green-600 font-medium">
-                        {new Date(achData.unlocked_date).toLocaleDateString('zh-CN')}
+                        {new Date(achData.unlocked_date).toLocaleDateString(i18n.resolvedLanguage)}
                       </p>
                     ) : (
-                      <p className="text-xs text-slate-500 font-medium">Locked</p>
+                      <p className="text-xs text-slate-500 font-medium">{t('achievements.locked')}</p>
                     )}
                   </motion.div>
                 );

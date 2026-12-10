@@ -23,7 +23,7 @@ function DeveloperAuthorization() {
     let active = true;
     developerAPI.getAuthorizationRequest(request)
       .then((value) => { if (active) setAuthorization(value); })
-      .catch((err) => { if (active) setError(err.message); });
+      .catch((err) => { if (active) setError('developer_authorize_failed'); });
     return () => { active = false; };
   }, [authLoading, request, user]);
 
@@ -34,7 +34,7 @@ function DeveloperAuthorization() {
       const result = await developerAPI.decideAuthorization(request, approved);
       window.location.assign(result.redirect_url);
     } catch (err) {
-      setError(err.message);
+      setError('developer_authorize_failed');
       setSubmitting(false);
     }
   };
@@ -49,7 +49,7 @@ function DeveloperAuthorization() {
       <section className="w-full max-w-lg rounded-3xl bg-white dark:bg-gray-800 p-8 shadow-xl">
         <h1 className="text-2xl font-bold dark:text-white">{t('developer_authorize_title')}</h1>
         {!authorization && !error && <p className="mt-4 text-gray-600 dark:text-gray-300">{t('developer_authorize_loading')}</p>}
-        {error && <div role="alert" className="mt-4 rounded-xl bg-red-50 p-4 text-red-700">{error}</div>}
+        {error && <div role="alert" className="mt-4 rounded-xl bg-red-50 p-4 text-red-700">{t(error)}</div>}
         {authorization && (
           <>
             <p className="mt-4 text-gray-700 dark:text-gray-200">{t('developer_authorize_request', { client: authorization.client.name })}</p>

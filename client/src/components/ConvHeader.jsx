@@ -1,4 +1,7 @@
+import { useTranslation } from 'react-i18next';
+
 export function ConvHeader({ onBack, title, dots, online = true }) {
+  const { t } = useTranslation();
   return (
     <div style={{
       padding: '12px 16px', display: 'flex', alignItems: 'center', gap: 10,
@@ -31,7 +34,7 @@ export function ConvHeader({ onBack, title, dots, online = true }) {
           display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0,
         }}>
           <span style={{ width: 6, height: 6, borderRadius: '50%', background: 'var(--success)' }} />
-          在线
+          {t('qa_ui.conversation_online')}
         </span>
       )}
     </div>

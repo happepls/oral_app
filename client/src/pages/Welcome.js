@@ -4,22 +4,10 @@ import { useTranslation } from 'react-i18next';
 import { useAuth } from '../contexts/AuthContext';
 import LanguageSwitcher from '../components/LanguageSwitcher';
 
-const quotes = {
-  zh: '"学习另一门语言不仅是学会对相同事物用不同的词表达，更是学会用另一种方式去思考。" – Flora Lewis',
-  en: '"Learning another language is not only learning different words for the same things, but learning another way to think about things." – Flora Lewis',
-  es: '"Aprender otro idioma no es solo aprender diferentes palabras para las mismas cosas, sino aprender otra forma de pensar sobre las cosas." – Flora Lewis',
-  fr: '"Apprendre une autre langue, ce n\'est pas seulement apprendre d\'autres mots pour désigner les mêmes choses, c\'est apprendre une autre façon de penser." – Flora Lewis',
-  ja: '"外国語を学ぶことは、同じ物事を表す違う言葉を覚えるだけでなく、物事の捉え方そのものを学ぶことである。" – Flora Lewis',
-  ko: '"다른 언어를 배운다는 것은 같은 사물에 다른 단어를 사용하는 것을 배우는 것이 아니라, 다른 방식으로 생각하는 법을 배우는 것이다." – Flora Lewis',
-  de: '"Eine weitere Sprache zu lernen bedeutet nicht nur, andere Wörter für dieselben Dinge zu lernen, sondern eine andere Art zu denken." – Flora Lewis',
-  pt: '"Aprender outro idioma não é apenas aprender palavras diferentes para as mesmas coisas, mas aprender uma outra forma de pensar sobre as coisas." – Flora Lewis',
-  ru: '"Изучение другого языка — это не просто изучение других слов для тех же самых вещей, но изучение другого способа думать о вещах." – Flora Lewis',
-};
-
 function Welcome() {
   const navigate = useNavigate();
   const { user } = useAuth();
-  const { t, i18n } = useTranslation();
+  const { t } = useTranslation();
 
   useEffect(() => {
     if (user) {
@@ -30,9 +18,6 @@ function Welcome() {
       }
     }
   }, [user, navigate]);
-
-  const currentLang = i18n.language?.split('-')[0] || 'zh';
-  const quote = quotes[currentLang] || quotes.en;
 
   return (
     <div className="relative flex min-h-[100dvh] w-full flex-col items-center bg-background-light dark:bg-background-dark p-4">
@@ -47,7 +32,7 @@ function Welcome() {
 
           <div className="mt-8 px-6 py-4 bg-slate-50 dark:bg-slate-800/50 rounded-xl border border-slate-100 dark:border-slate-800">
             <p className="text-slate-600 dark:text-slate-300 text-base font-medium italic leading-relaxed">
-              {quote}
+              {t('splash_quote_0')}
             </p>
           </div>
         </div>

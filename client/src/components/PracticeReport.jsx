@@ -13,6 +13,7 @@ const isValidScore = (value) => typeof value === 'number' && Number.isFinite(val
 
 /* ── Score Ring ── */
 function ScoreRing({ score, size = 140 }) {
+  const { t } = useTranslation();
   const [animated, setAnimated] = useState(false);
   const normalizedScore = score;
   const radius = 52;
@@ -28,7 +29,7 @@ function ScoreRing({ score, size = 140 }) {
     <div
       className="relative"
       role="img"
-      aria-label={`本场景总分 ${Math.round(normalizedScore)} 分`}
+      aria-label={t('report_ui.overall_score', { score: Math.round(normalizedScore) })}
       style={{ width: size, height: size }}
     >
       <svg
@@ -67,7 +68,7 @@ function ScoreRing({ score, size = 140 }) {
         >
           {Math.round(normalizedScore)}
         </motion.span>
-        <span className="text-xs text-slate-400 mt-0.5">总分</span>
+        <span className="text-xs text-slate-400 mt-0.5">{t('report_ui.score')}</span>
       </div>
     </div>
   );
@@ -75,6 +76,7 @@ function ScoreRing({ score, size = 140 }) {
 
 /* ── Animated Skill Bar ── */
 function SkillBar({ icon, name, score, delay = 0 }) {
+  const { t } = useTranslation();
   const [width, setWidth] = useState(0);
 
   useEffect(() => {
@@ -103,7 +105,7 @@ function SkillBar({ icon, name, score, delay = 0 }) {
           <div className="h-2 bg-slate-100 dark:bg-slate-700 rounded-full overflow-hidden">
             <div
               role="progressbar"
-              aria-label={`${name}评分`}
+              aria-label={t('report_ui.skill_score', { name })}
               aria-valuemin={0}
               aria-valuemax={100}
               aria-valuenow={Math.round(score)}
@@ -123,24 +125,22 @@ function SkillBar({ icon, name, score, delay = 0 }) {
 
 /* ── Feedback Card ── */
 function FeedbackCard({ type, items }) {
+  const { t } = useTranslation();
   const config = {
     good: {
       icon: <CheckCircle2 className="w-5 h-5" />,
-      label: '做得好的地方',
       borderColor: tokens.color.success.value,
       iconBg: '#DCFCE7',
       iconColor: tokens.color.success.value,
     },
     improve: {
       icon: <Lightbulb className="w-5 h-5" />,
-      label: '可以改进的地方',
       borderColor: tokens.color.warning.value,
       iconBg: '#FEF9C3',
       iconColor: tokens.color.warning.value,
     },
     vocab: {
       icon: <BookOpen className="w-5 h-5" />,
-      label: '新学词汇',
       borderColor: tokens.color.primary.value,
       iconBg: `${tokens.color.primary.value}15`,
       iconColor: tokens.color.primary.value,
@@ -166,7 +166,7 @@ function FeedbackCard({ type, items }) {
         >
           {c.icon}
         </div>
-        <h3 className="font-semibold text-slate-800 dark:text-white text-sm">{c.label}</h3>
+        <h3 className="font-semibold text-slate-800 dark:text-white text-sm">{t(`report_ui.feedback_${type}`)}</h3>
       </div>
 
       {type === 'vocab' ? (
@@ -207,6 +207,7 @@ function FeedbackCard({ type, items }) {
 
 /* ── Conversation Timeline ── */
 function ConversationTimeline({ messages }) {
+  const { i18n } = useTranslation();
   const filtered = messages.filter(m => m.text || m.content);
 
   if (filtered.length === 0) return null;
@@ -217,7 +218,7 @@ function ConversationTimeline({ messages }) {
         const isUser = msg.sender === 'user' || msg.role === 'user';
         const text = msg.text || msg.content || '';
         const time = msg.timestamp
-          ? new Date(msg.timestamp).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })
+          ? new Date(msg.timestamp).toLocaleTimeString(i18n.resolvedLanguage, { hour: '2-digit', minute: '2-digit' })
           : '';
         const taskScore = msg.taskScore || msg.score;
 
@@ -281,7 +282,7 @@ export function PracticeReport({
   hasNextScenario = false,
   onCheckin,
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [checkinDone, setCheckinDone] = useState(false);
   const [checkinLoading, setCheckinLoading] = useState(false);
   const [checkinError, setCheckinError] = useState('');
@@ -294,7 +295,7 @@ export function PracticeReport({
       await onCheckin();
       setCheckinDone(true);
     } catch (e) {
-      setCheckinError('打卡暂时失败，请稍后重试。练习报告不会丢失。');
+      setCheckinError(true);
     } finally {
       setCheckinLoading(false);
     }
@@ -312,10 +313,10 @@ export function PracticeReport({
     .every(key => isValidScore(backendScores[key]));
 
   const skills = [
-    { icon: '🎯', name: '发音准确度', score: backendScores?.pronunciation, delay: 0 },
-    { icon: '💬', name: '语速流畅度', score: backendScores?.fluency, delay: 100 },
-    { icon: '🗣️', name: '语调自然度', score: backendScores?.intonation, delay: 200 },
-    { icon: '📝', name: '词汇完整度', score: backendScores?.vocabulary, delay: 300 },
+    { icon: '🎯', id: 'pronunciation', score: backendScores?.pronunciation, delay: 0 },
+    { icon: '💬', id: 'fluency', score: backendScores?.fluency, delay: 100 },
+    { icon: '🗣️', id: 'intonation', score: backendScores?.intonation, delay: 200 },
+    { icon: '📝', id: 'vocabulary', score: backendScores?.vocabulary, delay: 300 },
   ];
 
   const strengths = Array.isArray(analysis.strengths) ? analysis.strengths : [];
@@ -344,35 +345,23 @@ export function PracticeReport({
 
   // Derive specific feedback only from validated backend dimensions. Otherwise
   // retain general practice guidance without inventing acoustic measurements.
-  const SKILL_STRENGTH_LABEL = {
-    '发音准确度': '发音清晰准确',
-    '语速流畅度': '表达流畅自然',
-    '语调自然度': '语调自然得体',
-    '词汇完整度': '词汇运用丰富',
-  };
-  const SKILL_IMPROVE_LABEL = {
-    '发音准确度': '可加强发音准确度，放慢语速逐音清晰发音',
-    '语速流畅度': '可提升语速流畅度，减少停顿、多用连接词',
-    '语调自然度': '可优化语调，注意句子的升降调与重音',
-    '词汇完整度': '可扩展词汇量，尝试使用更地道的高级表达',
-  };
   const derivedStrengths = hasDetailedScores
-    ? skills.filter(s => s.score >= 75).map(s => SKILL_STRENGTH_LABEL[s.name]).filter(Boolean)
+    ? skills.filter(s => s.score >= 75).map(s => t(`report_ui.strength_${s.id}`))
     : [];
   const derivedImprove = hasDetailedScores
-    ? skills.filter(s => s.score < 65).map(s => SKILL_IMPROVE_LABEL[s.name]).filter(Boolean)
+    ? skills.filter(s => s.score < 65).map(s => t(`report_ui.improve_${s.id}`))
     : [];
 
   const finalStrengths = strengths.length > 0
     ? strengths
-    : (derivedStrengths.length > 0 ? derivedStrengths : ['坚持完成练习，保持良好的学习节奏']);
+    : (derivedStrengths.length > 0 ? derivedStrengths : [t('report_ui.strength_default')]);
   const finalImproveItems = improveItems.length > 0
     ? improveItems
-    : (derivedImprove.length > 0 ? derivedImprove : ['继续多听多说，挑战更复杂的句型表达']);
+    : (derivedImprove.length > 0 ? derivedImprove : [t('report_ui.improve_default')]);
 
   // Format duration
   const durationStr = durationSeconds
-    ? `${Math.floor(durationSeconds / 60)} 分 ${durationSeconds % 60} 秒`
+    ? t('report_ui.duration', { minutes: Math.floor(durationSeconds / 60), seconds: durationSeconds % 60 })
     : null;
 
   const stars = hasOverallScore && typeof analysis.stars === 'number'
@@ -381,10 +370,10 @@ export function PracticeReport({
 
   return (
     <AccessibleDialog
-      title="练习报告"
-      description={`${scenarioTitle || '场景练习'}的总结与改进建议`}
+      title={t('report_ui.title')}
+      description={t('report_ui.description', { scenario: scenarioTitle || t('qa_ui.scenario_practice') })}
       onClose={onClose}
-      closeLabel="关闭练习报告"
+      closeLabel={t('report_ui.close')}
       showCloseButton={false}
       overlayClassName="!items-stretch !bg-background-light !p-0 dark:!bg-background-dark"
       panelClassName="!h-[100dvh] !max-w-lg !overflow-y-auto !rounded-none !bg-background-light dark:!bg-background-dark"
@@ -399,9 +388,9 @@ export function PracticeReport({
             className="flex items-center gap-1.5 text-slate-500 hover:text-primary transition-colors"
           >
             <ArrowLeft className="w-5 h-5" />
-            <span className="text-sm font-medium">返回</span>
+            <span className="text-sm font-medium">{t('back')}</span>
           </button>
-          <h1 className="text-base font-bold text-slate-900 dark:text-white">练习报告</h1>
+          <h1 className="text-base font-bold text-slate-900 dark:text-white">{t('report_ui.title')}</h1>
           <div className="w-16" />
         </div>
 
@@ -411,8 +400,8 @@ export function PracticeReport({
             <div className="flex items-start gap-3">
               <span className="text-xl flex-shrink-0">⚠️</span>
               <div className="flex-1">
-                <h3 className="font-semibold text-amber-900 dark:text-amber-100 text-sm">练习不足</h3>
-                <p className="text-xs text-amber-800 dark:text-amber-200 mt-1">本轮练习数据不足，难以生成完整评估。建议继续练习以获得更准确的反馈。</p>
+                <h3 className="font-semibold text-amber-900 dark:text-amber-100 text-sm">{t('report_ui.insufficient')}</h3>
+                <p className="text-xs text-amber-800 dark:text-amber-200 mt-1">{t('report_ui.insufficient_hint')}</p>
               </div>
             </div>
           </div>
@@ -448,7 +437,7 @@ export function PracticeReport({
           {/* Meta */}
           <div className="flex flex-col items-center gap-1">
             <span className="text-lg font-bold text-slate-900 dark:text-white">
-              {scenarioTitle || '场景练习'}
+              {scenarioTitle || t('qa_ui.scenario_practice')}
             </span>
             <div className="flex items-center gap-3 text-sm text-slate-400">
               {durationStr && (
@@ -457,7 +446,7 @@ export function PracticeReport({
                   {durationStr}
                 </span>
               )}
-              <span>{new Date().toLocaleDateString('zh-CN')}</span>
+              <span>{new Date().toLocaleDateString(i18n.resolvedLanguage)}</span>
             </div>
           </div>
 
@@ -477,22 +466,22 @@ export function PracticeReport({
         </motion.div>
 
         {/* ── Skill Analysis ── */}
-        <h2 className="text-base font-bold text-slate-900 dark:text-white mb-3">技能分析</h2>
+        <h2 className="text-base font-bold text-slate-900 dark:text-white mb-3">{t('report_ui.skills')}</h2>
         {hasDetailedScores ? (
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-5">
             {skills.map((s) => (
-              <SkillBar key={s.name} {...s} />
+              <SkillBar key={s.id} name={t(`report_ui.skill_${s.id}`)} {...s} />
             ))}
           </div>
         ) : (
           <div role="status" className="mb-5 rounded-2xl border border-indigo-100 bg-indigo-50 p-4 text-sm leading-relaxed text-indigo-900 dark:border-indigo-800 dark:bg-indigo-950/40 dark:text-indigo-100">
-            AI 详细维度暂未生成。继续练习后可获得发音、流利度、语调和词汇分析。
+            {t('report_ui.detail_pending')}
           </div>
         )}
 
         {/* ── Feedback Cards ── finalStrengths/finalImproveItems 总有兜底内容，
             「详细反馈」恒显；vocabItems 来自对话纠错，可能为空，单独判断。 */}
-        <h2 className="text-base font-bold text-slate-900 dark:text-white mb-3">详细反馈</h2>
+        <h2 className="text-base font-bold text-slate-900 dark:text-white mb-3">{t('report_ui.detail')}</h2>
         <div className="space-y-3 mb-5">
           {finalStrengths.length > 0 && <FeedbackCard type="good" items={finalStrengths} />}
           {finalImproveItems.length > 0 && <FeedbackCard type="improve" items={finalImproveItems} />}
@@ -502,7 +491,7 @@ export function PracticeReport({
         {/* ── Conversation Timeline ── */}
         {messages.length > 0 && (
           <>
-            <h2 className="text-base font-bold text-slate-900 dark:text-white mb-3">对话记录</h2>
+            <h2 className="text-base font-bold text-slate-900 dark:text-white mb-3">{t('report_ui.timeline')}</h2>
             <div className="bg-white dark:bg-slate-800 rounded-2xl p-4 border border-slate-100 dark:border-slate-700 shadow-sm mb-5">
               <ConversationTimeline messages={messages} />
             </div>
@@ -528,19 +517,19 @@ export function PracticeReport({
             ) : checkinDone ? (
               <>
                 <CheckCircle className="w-5 h-5" />
-                今日打卡完成！
+                {t('report_ui.checked_in')}
               </>
             ) : (
               <>
                 <Flame className="w-5 h-5" />
-                🔥 打卡今日练习
+                {t('report_ui.checkin')}
               </>
             )}
           </motion.button>
         )}
         {checkinError && (
           <p role="alert" className="-mt-2 mb-4 text-center text-sm text-red-600 dark:text-red-300">
-            {checkinError}
+            {t('report_ui.checkin_failed')}
           </p>
         )}
 
@@ -554,7 +543,7 @@ export function PracticeReport({
               className="w-full py-4 rounded-2xl text-white font-bold flex items-center justify-center gap-2 shadow-brand"
               style={{ background: 'linear-gradient(135deg, #637FF1, #a47af6)' }}
             >
-              下一个场景
+              {t('report_ui.next_scenario')}
               <ChevronRight className="w-5 h-5" />
             </motion.button>
           )}
@@ -566,14 +555,14 @@ export function PracticeReport({
             className="w-full py-3.5 rounded-2xl font-semibold flex items-center justify-center gap-2 border-2 border-primary text-primary bg-primary/5 hover:bg-primary/10 transition"
           >
             <RotateCcw className="w-4 h-4" />
-            重新练习
+            {t('report_ui.restart')}
           </motion.button>
 
           <button
             onClick={onSelectOther}
             className="w-full py-3 text-slate-400 text-sm hover:text-primary transition"
           >
-            选择其他场景
+            {t('report_ui.other_scenario')}
           </button>
         </div>
       </div>
