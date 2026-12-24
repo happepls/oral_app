@@ -2127,7 +2127,10 @@ def _parse_daily_qa_pool_text(text: str) -> list:
 
 
 def _daily_material_model_options(variable):
-    model = os.getenv(variable, QWEN_TEXT_MODEL)
+    return _synchronous_model_options(os.getenv(variable, QWEN_TEXT_MODEL))
+
+
+def _synchronous_model_options(model):
     if model == "qwen3.8-flash" or model.startswith("qwen3.8-flash-"):
         # Qwen3.8 Flash defaults to thinking. Short synchronous exercises must
         # return within their read timeout, including on the Singapore endpoint.
@@ -5892,6 +5895,56 @@ async def generate_scenario(request: Request, payload: dict = Body(...)):
         raise HTTPException(status_code=502, detail="场景生成失败，请重试") from exc
 
 
+async def _generate_goal_batch(prompt, api_key):
+    scenarios = []
+    seen = set()
+    async with httpx.AsyncClient(timeout=30) as client:
+        for attempt in range(2):
+            remaining = 10 - len(scenarios)
+            instructions = f"scenarios 数组必须恰好包含{remaining}个场景。\n" + prompt
+            if scenarios:
+                titles = json.dumps([s["title"] for s in scenarios], ensure_ascii=False)
+                instructions += f"\n只补充{remaining}个新场景，避免重复以下标题：{titles}"
+            resp = await client.post(
+                f"{DASHSCOPE_CHAT_BASE}/compatible-mode/v1/chat/completions",
+                headers={"Authorization": f"Bearer {api_key}"},
+                json={
+                    **_synchronous_model_options(QWEN_TEXT_MODEL),
+                    "messages": [{"role": "user", "content": instructions}],
+                    "max_tokens": 4096,
+                    "response_format": {"type": "json_object"},
+                },
+            )
+            resp.raise_for_status()
+            choice = resp.json()["choices"][0]
+            if choice.get("finish_reason") == "length":
+                continue
+            try:
+                parsed = json.loads(choice["message"]["content"] or "{}")
+            except json.JSONDecodeError:
+                continue
+            items = parsed.get("scenarios") if isinstance(parsed, dict) else None
+            if not isinstance(items, list):
+                continue
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                title, tasks = item.get("title"), item.get("tasks")
+                if not isinstance(title, str) or not title.strip():
+                    continue
+                key = " ".join(title.split()).casefold()
+                if key in seen or not isinstance(tasks, list) or len(tasks) != 3:
+                    continue
+                if not all(isinstance(task, str) and task.strip() for task in tasks):
+                    continue
+                seen.add(key)
+                scenarios.append({"title": title.strip(), "tasks": [t.strip() for t in tasks]})
+                if len(scenarios) == 10:
+                    return scenarios
+            logger.warning("[generate_scenarios] attempt=%d valid=%d", attempt + 1, len(scenarios))
+    raise ValueError("Incomplete scenario batch")
+
+
 @app.post("/generate-scenarios")
 async def generate_scenarios(payload: dict = Body(...)):
     """Dynamically generate 10 oral-practice scenarios via the configured text model."""
@@ -5908,7 +5961,7 @@ async def generate_scenarios(payload: dict = Body(...)):
     ds_api_key = DASHSCOPE_CONFIG.chat_api_key
 
     prompt = (
-        f"你是一位专业的口语学习课程设计师。请为一位学习{target_language}的用户生成恰好10个口语练习场景。\n\n"
+        f"你是一位专业的口语学习课程设计师。请为一位学习{target_language}的用户生成口语练习场景。\n\n"
         f"用户信息：\n"
         f"- 母语：{native_language}\n"
         f"- 学习语言：{target_language}\n"
@@ -5916,41 +5969,22 @@ async def generate_scenarios(payload: dict = Body(...)):
         f"- 目标类型：{goal_type}\n"
         f"- 兴趣爱好：{interests or '无特别说明'}\n\n"
         f"要求：\n"
-        f"1. 生成10个与目标类型高度相关的实用场景\n"
+        f"1. 各场景标题不同、与目标类型高度相关\n"
         f"2. 每个场景包含清晰的标题和恰好3个具体的口语练习子任务\n"
         f"3. 子任务是用户需要用{target_language}完成的对话目标\n"
         f"4. 包含1个关于{target_language}文化小聊的场景\n"
         f"5. 场景从易到难排列\n"
         f"6. **所有场景标题和子任务描述必须用{native_language}书写**，让用户能用母语理解练习内容\n\n"
         f'仅输出如下格式的合法JSON，不要有任何多余内容：\n'
-        f'{{"scenarios":[{{"title":"场景标题","tasks":["子任务1","子任务2","子任务3"]}}]}}'
+        '顶层字段 scenarios 是数组，每个元素包含字符串 title 和三个字符串组成的数组 tasks。'
     )
 
     try:
-        import httpx as _httpx
-        async with _httpx.AsyncClient(timeout=30) as client:
-            resp = await client.post(
-                f"{DASHSCOPE_CHAT_BASE}/compatible-mode/v1/chat/completions",
-                headers={
-                    "Authorization": f"Bearer {ds_api_key}",
-                    "Content-Type": "application/json"
-                },
-                json={
-                    "model": QWEN_TEXT_MODEL,
-                    "messages": [{"role": "user", "content": prompt}],
-                    "max_tokens": 2048,
-                    "response_format": {"type": "json_object"}
-                }
-            )
-            resp.raise_for_status()
-            content = resp.json()["choices"][0]["message"]["content"]
-            parsed = json.loads(content)
-            scenarios = parsed.get("scenarios", [])
-            if not scenarios:
-                raise ValueError("Empty scenarios list")
-            return {"code": 200, "message": "Success", "data": {"scenarios": scenarios}}
+        # The developer API closes the upstream request after 35 seconds.
+        scenarios = await asyncio.wait_for(_generate_goal_batch(prompt, ds_api_key), timeout=30)
+        return {"code": 200, "message": "Success", "data": {"scenarios": scenarios}}
     except Exception as e:
-        logger.error(f"[generate_scenarios] LLM call failed: {e}")
+        logger.error("[generate_scenarios] generation failed type=%s", type(e).__name__)
         from fastapi import HTTPException
         raise HTTPException(status_code=500, detail="场景生成失败，请重试")
 
